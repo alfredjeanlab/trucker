@@ -729,7 +729,8 @@ pub fn read_later(unit: &Unit, store: &Path) {
     use std::process::Stdio;
     let outputs = unit.outputs().unwrap_or_default().into_iter().filter(|path| is_library(path));
     let paths = Vec::from_iter(outputs.map(|path| path.into_os_string().into_vec()));
-    if paths.is_empty() || crate::store::Files::probe(store) != Files::Clones {
+    // Under a test the current executable is the test binary, which ignores READER and would run every test again.
+    if cfg!(test) || paths.is_empty() || crate::store::Files::probe(store) != Files::Clones {
         return;
     }
     let Ok(wrapper) = env::current_exe() else { return };
