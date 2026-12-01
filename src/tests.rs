@@ -8,7 +8,7 @@ use std::{env, fs, thread};
 use crate::script::{self, Run, replay_or_run};
 use crate::store::Files;
 use crate::unit::{self, CARGO_HOME, Roots, TARGET, Unit, WORKTREE};
-use crate::{cached, gc, is_program, lazy, missed, note, placed, session, stats, store};
+use crate::{cached, gc, is_program, lazy, missed, placed, session, stats, store};
 
 /// A directory of one test, with a stand-in rustc and a CARGO_HOME, on the filesystem of the temporary directory.
 struct Fixture {
@@ -4096,29 +4096,32 @@ fn store_is_marked_once_as_a_cache_that_backups_skip() {
     );
 }
 
-// cargo names the source of a package outside the workspace root by its absolute path, as the fixture does.
+// cargo names the source of a package outside the workspace root by its absolute path, and hashes that path into
+// `-C metadata`, as the fixture does. A package that a workspace excludes under its root keeps one `-C metadata`.
 #[test]
-fn miss_of_an_own_crate_outside_the_workspace_root_is_noted() {
+fn miss_of_an_own_crate_is_noted_outside_the_workspace_only_where_cargo_hashed_its_worktree() {
     let fixture = own("outside");
-    let (root, target) = (fixture.root.join("a"), fixture.worktree("a", "metadata"));
-    fs::create_dir_all(root.join(".git"))
-        .and_then(|()| fs::create_dir_all(root.join("src")))
-        .unwrap();
-    write_source(&root.join("src/lib.rs"), "pub fn a() {}");
-    let mut args = fixture.args(&target);
-    args[2] = root.join("src/lib.rs").display().to_string();
     let store = fixture.root.join("store");
     // A recent stamp keeps the miss from starting gc, which would run the test binary.
-    fs::write(store.join("gc.stamp"), "").unwrap();
-    assert_eq!(crate::wrap(&fixture.rustc, &args, &store, fixture.cargo_home.clone()), 0);
-    let log = fs::read_to_string(store.join("log")).unwrap();
-    let outcomes = Vec::from_iter(log.lines().map(|line| line.splitn(4, ' ').nth(3).unwrap()));
-    assert_eq!(outcomes, ["miss", "note outside-workspace"]);
-
-    let note = |source, own, outcome| note(Some(source), own, outcome);
-    assert_eq!(note("a/src/lib.rs", true, "miss"), None);
-    assert_eq!(note("/repo/other/b/src/lib.rs", true, "hit"), None);
-    assert_eq!(note("/home/cargo/registry/src/index/b-1.0.0/src/lib.rs", false, "miss"), None);
+    fs::create_dir_all(&store).and_then(|()| fs::write(store.join("gc.stamp"), "")).unwrap();
+    let outcomes = |worktree: &str, metadata: &str| {
+        let (root, target) = (fixture.root.join(worktree), fixture.worktree(worktree, "metadata"));
+        fs::create_dir_all(root.join(".git"))
+            .and_then(|()| fs::create_dir_all(root.join("src")))
+            .unwrap();
+        write_source(&root.join("src/lib.rs"), "pub fn a() {}");
+        let mut args = fixture.args(&target);
+        args[2] = root.join("src/lib.rs").display().to_string();
+        args.extend(["-C".to_string(), format!("metadata={metadata}")]);
+        let _ = fs::remove_file(store.join("log"));
+        assert_eq!(crate::wrap(&fixture.rustc, &args, &store, fixture.cargo_home.clone()), 0);
+        let log = fs::read_to_string(store.join("log")).unwrap();
+        let outcomes = log.lines().map(|line| line.splitn(4, ' ').nth(3).unwrap().to_string());
+        Vec::from_iter(outcomes.filter(|outcome| !outcome.starts_with(missed::NOTE)))
+    };
+    assert_eq!(outcomes("a", "0123456789abcdef"), ["miss"]);
+    assert_eq!(outcomes("b", "0123456789abcdef"), ["hit"], "an excluded package under the root");
+    assert_eq!(outcomes("c", "fedcba9876543210"), ["note outside-workspace", "miss"]);
 }
 
 #[test]

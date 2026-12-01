@@ -95,6 +95,10 @@ impl Record {
 pub struct Miss<'a> {
     /// The identity of the memo, which is the working directory, arguments and remap flags of the key.
     family: String,
+    /// The identity of the memo of [`Miss::outside`], which is [`Miss::family`] without the hashes of cargo.
+    unhashed: String,
+    /// The values of `-C metadata` and `-C extra-filename`, through which cargo may hash the path of a package.
+    hashes: String,
     record: Record,
     /// The stem of each library, by its hash in [`Record::libraries`].
     stems: BTreeMap<u32, &'a str>,
@@ -117,6 +121,21 @@ fn stem(library: &Path) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
+/// `argument` with each word of 16 hex digits replaced by `#`, as cargo names a hash of a unit.
+fn unhashed(argument: &str) -> String {
+    let (mut text, mut rest) = (String::new(), argument);
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphanumeric()) {
+        text.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let hash = word.len() == 16 && word.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        text.push_str(if hash { "#" } else { word });
+        rest = &rest[end..];
+    }
+    text + rest
+}
+
 /// The 32-bit FNV-1a hash of `text`, which names a stem in a memo in 8 hex digits.
 ///
 /// A large binary links hundreds of libraries, so the memo of a stem is short and costs no hasher of its own.
@@ -128,6 +147,16 @@ impl<'a> Miss<'a> {
     /// The `parts` of a key of `unit`, whose reads selected the entry named `variant`.
     pub fn of(unit: &Unit, parts: &'a Parts, variant: &str) -> Miss<'a> {
         let family = format!("missed\n{}", parts.arguments.join("\n"));
+        let unhashed = Vec::from_iter(parts.arguments.iter().map(|argument| unhashed(argument)));
+        let unhashed = format!("outside\n{}", unhashed.join("\n"));
+        let hashes = parts.arguments.iter().filter_map(|argument| {
+            let argument = argument.strip_prefix("-C").unwrap_or(argument);
+            ["metadata=", "extra-filename="]
+                .iter()
+                .find(|flag| argument.starts_with(*flag))
+                .map(|_| argument)
+        });
+        let hashes = Vec::from_iter(hashes).join(" ");
         let mut named = BTreeMap::from([("rustc".to_string(), digest([&parts.compiler]))]);
         for (name, value) in &parts.variables {
             named.insert(format!("env {name}"), digest([value]));
@@ -162,12 +191,31 @@ impl<'a> Miss<'a> {
             worktree: unit.roots.worktree.clone(),
         };
         let record = Record { roots, variant: variant.to_string(), parts: named, libraries };
-        Miss { family, record, stems }
+        Miss { family, unhashed, hashes, record, stems }
     }
 
     /// Remembers these parts in `memos`, for the next miss of the same crate and arguments.
     pub fn remember(&self, memos: &Path) {
         let _ = unit::remember(memos, &self.family, self.record.text().as_bytes());
+        if let Some(worktree) = &self.record.roots.worktree {
+            let memo = format!("{}\t{worktree}", self.hashes);
+            let _ = unit::remember(memos, &self.unhashed, memo.as_bytes());
+        }
+    }
+
+    /// Whether another worktree compiled the same arguments, apart from the hashes of cargo, under other hashes.
+    ///
+    /// cargo hashes the absolute path of a package outside the workspace root into `-C metadata` and
+    /// `-C extra-filename`, so such a crate gets a key of its own in each worktree. A dependency of another version
+    /// changes them too, which this cannot tell apart, so a note needs a source that cargo names by its absolute path.
+    pub fn outside(&self, memos: &Path) -> bool {
+        let Some(worktree) = &self.record.roots.worktree else { return false };
+        let earlier =
+            unit::recalled(memos, &self.unhashed).and_then(|memo| String::from_utf8(memo).ok());
+        earlier
+            .as_deref()
+            .and_then(|memo| memo.split_once('\t'))
+            .is_some_and(|(hashes, other)| other != worktree && hashes != self.hashes)
     }
 
     /// The note that names what differs from the compile that `memos` remembers for the same crate and arguments.

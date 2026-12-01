@@ -112,6 +112,9 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     `trucker missed` ranks the causes in the notes. A miss follows from the latest notes of the libraries that differ,
     and of the trees of other packages that differ, because cargo passes the link search directories of a build
     script to every dependent. A miss that differs in a part that none of those notes names is a cause.
+    A miss of an own crate whose source is absolute is noted as `outside-workspace` only where another worktree
+    compiled the same arguments, apart from cargo's hashes, under another `-C metadata` or `-C extra-filename`. cargo
+    hashes a package under the workspace root by its relative path, even where the workspace excludes it.
   - `windows.rs` holds the Windows twins of the Unix system calls, and `windows_scan.rs` the scan for baked paths on
     Windows, which the tests run everywhere.
 
