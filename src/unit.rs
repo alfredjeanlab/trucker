@@ -45,6 +45,7 @@ const UNREAD: &[&str] = &[
     ".direnv",
     ".cache",
     "node_modules",
+    "__pycache__",
     ".DS_Store",
 ];
 

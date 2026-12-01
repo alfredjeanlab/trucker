@@ -2198,7 +2198,12 @@ fn own_crate_whose_proc_macro_reads_an_undeclared_file_of_its_package_is_selecte
         (outcome.unwrap().0, fs::read_to_string(out.join("libfoo-abc.rlib")).unwrap())
     };
     let build = |name: &str, query: &str, files: &[(&str, &str)]| build_in("", name, query, files);
-    let ignored = [(".git/index", "a"), (".vscode/settings.json", "a"), ("src/.lib.rs.swp", "a")];
+    let ignored = [
+        (".git/index", "a"),
+        (".vscode/settings.json", "a"),
+        ("src/.lib.rs.swp", "a"),
+        ("python/__pycache__/a.cpython-313.pyc", "a"),
+    ];
     assert_eq!(build("a", "nullable", &ignored), ("miss".to_string(), "rlibnullable".to_string()));
     assert_eq!(build("b", "not null", &[]), ("miss".to_string(), "rlibnot null".to_string()));
     assert_eq!(build("c", "nullable", &[]), ("hit".to_string(), "rlibnullable".to_string()));
