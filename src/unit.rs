@@ -26,6 +26,16 @@ const CARGO_HOME_JSON: &str = "{trucker:cargo-home-json}/";
 const OWN: &[u8] =
     b"own crate, selected by settled sources, the files of its package and the directories of its declared files";
 
+/// The proc macros that read no file, by crate name, which [`Unit::trust`] accepts in place of a walk of the package.
+const TRUSTED: &[&str] = &[
+    "serde_derive",       // Derives from the tokens of the item alone.
+    "thiserror_impl",     // Derives from the tokens of the item alone.
+    "clap_derive",        // Reads only the CARGO_PKG_ variables, which the key covers.
+    "tokio_macros",       // Rewrites the tokens of the function alone.
+    "async_trait",        // Rewrites the tokens of the trait or impl alone.
+    "tracing_attributes", // Rewrites the tokens of the function alone.
+];
+
 /// The names of the entries that a walk of [`Unit::package_hash`] skips, which version control, editors and tools own.
 const UNREAD: &[&str] = &[
     ".git",
@@ -844,20 +854,38 @@ impl Unit {
         })
     }
 
-    /// The file names of the proc macros that rustc may load for this crate, from its externs and search directories.
+    /// The paths of the proc macros that rustc may load for this crate, from its externs and search directories.
     ///
     /// cargo names the directory of each crate that the externs depend on, so a macro that a dependency re-exports, as
     /// `sqlx` does `sqlx-macros`, is found too.
-    fn proc_macros(&self) -> Vec<String> {
+    fn proc_macros(&self) -> Vec<&PathBuf> {
         let found = self.searched().iter().filter_map(|entries| entries.as_ref().ok()).flatten();
         let libraries = self.externs.iter().chain(found);
         let dynamic = |path: &&PathBuf| {
             path.extension().is_some_and(|kind| kind == "dylib" || kind == "so" || kind == "dll")
         };
-        let names = libraries
-            .filter(dynamic)
-            .map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
-        names.flatten().collect()
+        libraries.filter(dynamic).collect()
+    }
+
+    /// The names of `list`, which the key of this own crate names in place of a walk of its package, where it loads
+    /// proc macros and each is on `list`.
+    ///
+    /// A macro is on the list only where its dep-info names sources of crates.io alone, unlike a path or git dependency
+    /// of the same name. As the key names the whole list, an entry is never found under another list.
+    pub fn trust(&self, list: &[&str]) -> Option<String> {
+        let registry = format!("{CARGO_HOME}registry/src/index.crates.io-");
+        let trusted = |library: &&PathBuf| {
+            let stem = library.file_stem().unwrap_or_default().to_string_lossy();
+            let stem = stem.strip_prefix("lib").unwrap_or(&stem);
+            let dep_info = fs::read_to_string(library.with_file_name(format!("{stem}.d")));
+            let dep_info = dep_info.unwrap_or_default();
+            let sources = dep_info.lines().next().and_then(|line| line.split_once(": "));
+            list.contains(&stem.split('-').next().unwrap_or_default())
+                && (sources.map_or("", |(_, sources)| sources).split(' '))
+                    .all(|path| self.roots.normalized(path).starts_with(&registry))
+        };
+        let macros = self.proc_macros();
+        (!macros.is_empty() && macros.iter().all(trusted)).then(|| list.join(" "))
     }
 
     /// The paths of the entries of each `-L dependency=` directory, or the error of its listing, read on every core.
@@ -885,8 +913,9 @@ impl Unit {
         let offline = env::var("SQLX_OFFLINE")
             .is_ok_and(|value| value.eq_ignore_ascii_case("true") || value == "1")
             && env::var_os("SQLX_OFFLINE_DIR").is_none();
-        let sqlx = |name: &String| {
-            let name = name.strip_prefix("lib").unwrap_or(name);
+        let sqlx = |path: &&PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = name.strip_prefix("lib").unwrap_or(&name);
             name.starts_with("sqlx_macros-") || name.starts_with("sqlx_macros.")
         };
         self.roots.worktree.is_some() && !offline && self.proc_macros().iter().any(sqlx)
@@ -1157,6 +1186,9 @@ impl Unit {
         field(&compiler);
         if self.roots.worktree.is_some() {
             field(OWN);
+            if let Some(trusted) = self.trust(TRUSTED) {
+                field(format!("trusted {trusted}").as_bytes());
+            }
         }
         let mut arguments = vec![self.roots.normalized(&self.directory.to_string_lossy())];
         arguments.extend(self.normalized_args(args));
@@ -1384,7 +1416,8 @@ impl Unit {
         }
         // A proc macro may read a file of the package or the workspace root, as sqlx reads `.sqlx`, without declaring it,
         // or list a directory of the files that it declares, as `sqlx::migrate!` does.
-        if self.roots.worktree.is_some() && !self.proc_macros().is_empty() {
+        let own = self.roots.worktree.is_some();
+        if own && !self.proc_macros().is_empty() && self.trust(TRUSTED).is_none() {
             for (kind, directory) in self.packages() {
                 let path = self.roots.normalized(&lexical(directory).to_string_lossy());
                 if path != WORKTREE && !path.starts_with(&format!("{WORKTREE}/")) {

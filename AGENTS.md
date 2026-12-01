@@ -137,6 +137,15 @@ also selected by the files of its package, the hidden files of its workspace roo
 files. The walks skip what version control, editors and tools own, and any nested worktree, package or target
 directory.
 
+An own crate whose proc macros are all on `TRUSTED` in `unit.rs` is not walked, because those macros read no file.
+
+  - A macro is trusted by its crate name, and only where its dep-info names sources of crates.io alone. A path or git
+    dependency of the same name keeps the walk.
+  - The key of a crate that skips the walk names the list, so an entry is never found under another list or by a crate
+    that walks.
+  - A macro joins the list only once its source is seen to read no file, through `std::fs`, `include_str!` or a path
+    from a variable.
+
   - A target directory is the build's own, the `target` of the package, which cargo leaves out of a package too, or a
     directory that holds `CACHEDIR.TAG` or a profile directory with cargo's lock. cargo tags only a directory that it
     creates.

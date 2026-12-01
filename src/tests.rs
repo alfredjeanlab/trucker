@@ -2226,6 +2226,44 @@ fn own_crate_whose_proc_macro_reads_an_undeclared_file_of_its_package_is_selecte
     }
 }
 
+// A docs edit of a package whose only proc macro was serde_derive compiled the crate again in every worktree.
+#[test]
+fn own_crate_whose_proc_macros_are_trusted_and_from_crates_io_is_not_selected_by_its_package() {
+    let fixture = own("trusted");
+    let registry = format!("{}registry/src/index.crates.io-0/", fixture.cargo_home);
+    let unit = |name: &str| {
+        let (root, home) = (fixture.root.join(name), fixture.cargo_home.clone());
+        let worktree = Some(root.display().to_string());
+        Unit::model(&fixture.args(&root.join("target")), home, None, worktree).unwrap()
+    };
+    let build = |name: &str, library: &str, source: &str, readme: &str| {
+        let out = fixture.root.join(name).join("target/debug/build/dep/def/out");
+        fs::create_dir_all(&out).unwrap();
+        let dep_info = format!("{}/{library}.dylib: {source}/src/lib.rs\n", out.display());
+        fs::write(out.join(format!("{}.d", &library[3..])), dep_info).unwrap();
+        let files = [("README.md", readme)];
+        let (outcome, _) = macro_build(&fixture, name, "", library, &files);
+        let trust = |list| unit(name).trust(list);
+        (outcome.unwrap().0, trust(&["serde_derive"]), trust(&["other"]))
+    };
+    let serde = format!("{registry}serde_derive-1.0.0");
+    let trusted = Some("serde_derive".to_string());
+    assert_eq!(
+        build("a", "libserde_derive-1", &serde, "x"),
+        ("miss".into(), trusted.clone(), None)
+    );
+    assert_eq!(build("b", "libserde_derive-1", &serde, "y"), ("hit".into(), trusted.clone(), None));
+    // A list that trusts another macro too selects other entries.
+    assert_eq!(unit("b").trust(&["serde_derive", "pm"]), Some("serde_derive pm".to_string()));
+    // A path dependency of the same name, or a macro off the list, keeps the walk.
+    let path = fixture.root.join("serde_derive").display().to_string();
+    assert_eq!(build("c", "libserde_derive-1", &path, "y"), ("miss".into(), None, None));
+    assert_eq!(build("d", "libserde_derive-1", &path, "z"), ("miss".into(), None, None));
+    let pm = format!("{registry}pm-1.0.0");
+    assert_eq!(build("e", "libpm-1", &pm, "v"), ("miss".into(), None, None));
+    assert_eq!(build("f", "libpm-1", &pm, "w"), ("miss".into(), None, None));
+}
+
 /// Leaves a socket `name` in `directory`, which a forked child binds, because the path of a fixture may be too long
 /// for a bind.
 #[allow(unsafe_code)]
