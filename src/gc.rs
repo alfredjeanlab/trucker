@@ -7,7 +7,7 @@
 //!
 //! The cap bounds the bytes that the store takes on disk, as [`crate::usage`] measures them. A block that the store
 //! shares with a file outside it, as an entry shares with the target directory that it was stored from, does not
-//! count. A [`Piece`] that lies only in the store counts once, and is freed with the last item that contains it.
+//! count. [`SharedBlocks`] that lie only in the store count once, and are freed with the last item that contains it.
 //!
 //! A remembered measure goes stale where a file outside the store stops sharing its blocks. So every run measures
 //! again the [`REFRESH`] share of the items that were measured longest ago.
@@ -26,7 +26,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use crate::unit::file_hash;
-use crate::usage::{self, Key, Piece, allocated};
+use crate::usage::{self, Key, SharedBlocks, allocated};
 
 /// The age in seconds after which an entry, a record of reads, a lock file or a log line is removed.
 ///
@@ -290,7 +290,7 @@ pub fn trigger(store: &Path, wrapper: &Path) -> bool {
     // The stamp keeps the room of the last run, so a miss during this run does not start another.
     let file = fs::OpenOptions::new().write(true).create(true).truncate(false).open(&stamp);
     let touched = file.and_then(|file| file.set_modified(SystemTime::now()));
-    // The run must not inherit the lock, or a miss would find it held until the run had started.
+    // The run must not inherit the lock, or a miss would find it measures until the run had started.
     drop(deciding);
     let mut command = Command::new(wrapper);
     command
@@ -326,8 +326,8 @@ struct Item {
     stamp: Option<String>,
     /// The time in seconds since 1970 at which `bytes` and `shared` were measured.
     measured: u64,
-    /// The pieces that the item may share with other files, which `bytes` leaves out.
-    shared: Vec<Piece>,
+    /// The blocks that the item may share with other files, which `bytes` leaves out.
+    shared: Vec<SharedBlocks>,
     /// The pool and number of a slot, which is `None` for an entry.
     slot: Option<(PathBuf, String)>,
     spent: bool,
@@ -513,21 +513,21 @@ pub fn collect(
     rest += files.filter(fs::Metadata::is_file).map(|file| allocated(&file)).sum::<u64>();
     items.sort_by_key(|item| (!item.spent, item.time));
     rest += loose.iter().map(|usage| usage.own).sum::<u64>();
-    let loose = loose.iter().flat_map(|usage| usage.shared.iter().map(|piece| (now, piece)));
-    let pieces =
-        items.iter().flat_map(|item| item.shared.iter().map(|piece| (item.measured, piece)));
-    // The owners in the store of each piece, as its newest measure counts them, where the store holds all of it. Such
-    // a piece counts until the last of them goes.
-    let mut shares = HashMap::<Key, (u64, u64, Piece)>::new();
-    for (measured, piece) in pieces.chain(loose) {
-        let (owners, newest, latest) = shares.entry(piece.key).or_insert((0, measured, *piece));
+    let loose = loose.iter().flat_map(|usage| usage.shared.iter().map(|blocks| (now, blocks)));
+    let measures =
+        items.iter().flat_map(|item| item.shared.iter().map(|blocks| (item.measured, blocks)));
+    // The owners in the store of each set of shared blocks, as its newest measure counts them, where the store holds all
+    // of it. Such blocks count until the last of them goes.
+    let mut shares = HashMap::<Key, (u64, u64, SharedBlocks)>::new();
+    for (measured, blocks) in measures.chain(loose) {
+        let (owners, newest, latest) = shares.entry(blocks.key).or_insert((0, measured, *blocks));
         *owners += 1;
         if measured > *newest {
-            (*newest, *latest) = (measured, *piece);
+            (*newest, *latest) = (measured, *blocks);
         }
     }
-    shares.retain(|_, (owners, _, piece)| piece.freed_by(*owners));
-    let shared = shares.values().map(|(_, _, piece)| piece.bytes).sum::<u64>();
+    shares.retain(|_, (owners, _, blocks)| blocks.freed_by(*owners));
+    let shared = shares.values().map(|(_, _, blocks)| blocks.bytes).sum::<u64>();
     let size = rest + memos + records.1 + shared + items.iter().map(|item| item.bytes).sum::<u64>();
     let mut collected = Collected { entries: 0, slots: 0, freed: 0, size, next: 0 };
     let (total, mut free) = space();
@@ -542,11 +542,11 @@ pub fn collect(
         if due && evict(&item) {
             *if item.slot.is_some() { &mut collected.slots } else { &mut collected.entries } += 1;
             let mut freed = item.bytes;
-            for piece in &item.shared {
-                if let Some((owners, _, piece)) = shares.get_mut(&piece.key) {
+            for blocks in &item.shared {
+                if let Some((owners, _, latest)) = shares.get_mut(&blocks.key) {
                     *owners -= 1;
                     if *owners == 0 {
-                        freed += piece.bytes;
+                        freed += latest.bytes;
                     }
                 }
             }
@@ -559,7 +559,7 @@ pub fn collect(
         }
         if let Some(stamp) = &item.stamp {
             let relative = item.path.strip_prefix(store).unwrap_or(&item.path).to_string_lossy();
-            let shared = Vec::from_iter(item.shared.iter().map(Piece::word)).join(" ");
+            let shared = Vec::from_iter(item.shared.iter().map(SharedBlocks::word)).join(" ");
             let _ =
                 writeln!(sizes, "{relative}\t{stamp}\t{}\t{}\t{shared}", item.bytes, item.measured);
         }
@@ -699,13 +699,13 @@ struct Known {
     stamp: String,
     bytes: u64,
     measured: u64,
-    shared: Vec<Piece>,
+    shared: Vec<SharedBlocks>,
 }
 
 /// What [`SIZES`] remembers of each item by its path in the store.
 ///
-/// A line of an item has the stamp, the bytes, the time of the measure and the pieces, and the line of [`RECORDS`]
-/// only the first two. A line of an item without the time of its measure counted lengths, so it is not remembered.
+/// A line of an item has the stamp, the bytes, the time of the measure and the shared blocks, and the
+/// line of [`RECORDS`] only the first two. A line of an item without the time of its measure counted lengths, so it is not remembered.
 fn remembered(store: &Path) -> HashMap<String, Known> {
     let text = fs::read_to_string(store.join(SIZES)).unwrap_or_default();
     let line = |line: &str| {
@@ -718,7 +718,7 @@ fn remembered(store: &Path) -> HashMap<String, Known> {
             None => return None,
         };
         let words = fields.next().unwrap_or_default().split(' ').filter(|word| !word.is_empty());
-        let shared = words.map(Piece::parse).collect::<Option<_>>()?;
+        let shared = words.map(SharedBlocks::parse).collect::<Option<_>>()?;
         Some((path, Known { stamp, bytes, measured, shared }))
     };
     text.lines().filter_map(line).collect()

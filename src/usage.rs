@@ -1,6 +1,6 @@
 //! The bytes that the files under a path take on disk, which their removal frees unless other files share them.
 //!
-//! A block that several files share is a [`Piece`] of the [`Usage`] of each, counted once by whoever sums them.
+//! A block that several files share are [`SharedBlocks`] in the [`Usage`] of each, counted once by whoever sums them.
 //!   - A file with several links is a [`Key::Inode`], which stands for as many files as it has links.
 //!   - On APFS, a file that shares all its blocks with clones is a [`Key::Clone`], which stands for as many files as
 //!     its clones.
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::time::UNIX_EPOCH;
 
-/// What shares a [`Piece`] with other files, which no two pieces of different blocks have.
+/// What shares a [`SharedBlocks`] with other files, which no two sets of different blocks have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Inode(u64),
@@ -25,22 +25,22 @@ pub enum Key {
 
 /// Blocks that other files may share, which take `bytes` on disk once whatever the number of files that share them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Piece {
+pub struct SharedBlocks {
     pub key: Key,
     /// The number of files that share the blocks, where the filesystem tells it.
     pub file_count: Option<u64>,
     pub bytes: u64,
 }
 
-/// The bytes that only the files under a path take, and the pieces that they may share with other files.
+/// The bytes that only the files under a path take, and the blocks that they may share with other files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub own: u64,
-    pub shared: Vec<Piece>,
+    pub shared: Vec<SharedBlocks>,
 }
 
-impl Piece {
-    /// The piece as one word without spaces or tabs, which [`Piece::parse`] reads back.
+impl SharedBlocks {
+    /// The blocks as one word without spaces or tabs, which [`SharedBlocks::parse`] reads back.
     pub fn word(&self) -> String {
         let (kind, key) = match self.key {
             Key::Inode(key) => ('i', key),
@@ -51,7 +51,7 @@ impl Piece {
         format!("{kind}{key}:{file_count}:{}", self.bytes)
     }
 
-    pub fn parse(word: &str) -> Option<Piece> {
+    pub fn parse(word: &str) -> Option<SharedBlocks> {
         let mut fields = word.split(':');
         let (key, file_count, bytes) = (fields.next()?, fields.next()?, fields.next()?);
         let number = key.get(1..)?.parse().ok()?;
@@ -62,7 +62,7 @@ impl Piece {
             _ => return None,
         };
         let file_count = if file_count == "-" { None } else { Some(file_count.parse().ok()?) };
-        Some(Piece { key, file_count, bytes: bytes.parse().ok()? })
+        Some(SharedBlocks { key, file_count, bytes: bytes.parse().ok()? })
     }
 
     /// Whether the files that `owners` counts are all that share the blocks, so that their removal would free them.
@@ -141,12 +141,16 @@ fn scan_one_by_one(directory: &Path) -> Vec<Child> {
     children(directory).into_iter().filter_map(list).collect()
 }
 
-/// The usage that a file of `links` links, of the identity `inode`, adds where `alone` is its usage as one link.
-fn linked(usage: &mut Usage, inode: u64, links: u64, alone: u64) {
+/// The usage that a file of `links` links, of the identity `inode`, adds where it takes `allocated` bytes on disk.
+fn linked(usage: &mut Usage, inode: u64, links: u64, allocated: u64) {
     if links > 1 {
-        usage.shared.push(Piece { key: Key::Inode(inode), file_count: Some(links), bytes: alone });
+        usage.shared.push(SharedBlocks {
+            key: Key::Inode(inode),
+            file_count: Some(links),
+            bytes: allocated,
+        });
     } else {
-        usage.own += alone;
+        usage.own += allocated;
     }
 }
 
@@ -161,7 +165,7 @@ mod platform {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
-    use super::{Child, Key, Piece, Usage};
+    use super::{Child, Key, SharedBlocks, Usage};
 
     /// The count of the full clones of a file, itself included, which libc does not define.
     const ATTR_CMNEXT_CLONE_REFCNT: u32 = 0x0000_1000;
@@ -258,12 +262,12 @@ mod platform {
     fn add(usage: &mut Usage, record: &Record) {
         match record.clone {
             Some((id, clones)) if clones > 1 && record.links <= 1 => {
-                let piece = Piece {
+                let blocks = SharedBlocks {
                     key: Key::Clone(id),
                     file_count: Some(clones),
                     bytes: record.allocated,
                 };
-                usage.shared.push(piece);
+                usage.shared.push(blocks);
             }
             _ => super::linked(usage, record.inode, record.links, record.allocated),
         }
@@ -384,7 +388,7 @@ mod platform {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
-    use super::{Key, Piece, Usage};
+    use super::{Key, SharedBlocks, Usage};
 
     const XFS: i64 = 0x5846_5342;
     const BTRFS: i64 = 0x9123_683E;
@@ -479,7 +483,7 @@ mod platform {
             for extent in mapped {
                 if extent.flags & SHARED != 0 && extent.flags & PLACELESS == 0 {
                     let key = Key::Extent(extent.physical);
-                    added.shared.push(Piece { key, file_count: None, bytes: extent.length });
+                    added.shared.push(SharedBlocks { key, file_count: None, bytes: extent.length });
                 } else {
                     added.own += extent.length;
                 }
