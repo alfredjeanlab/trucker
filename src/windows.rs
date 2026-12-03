@@ -2,7 +2,8 @@
 //!
 //! On Windows only third-party crates and the runs of their build scripts are cached. An own crate runs as plain rustc
 //! would, so [`session`] and [`lazy`] never carry a session or record a candidate. A root of a cached crate must be
-//! spelled as Windows spells it itself, as [`is_canonical`] checks, because the scans for baked paths rely on it.
+//! written in the form that Windows itself gives it, which [`is_canonical`] checks. The scans for baked paths rely on
+//! it.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -47,19 +48,19 @@ fn wide(path: &Path) -> Vec<u16> {
     Vec::from_iter(path.as_os_str().encode_wide().chain([0]))
 }
 
-/// The file or directory at `path`, opened only to read or set its attributes, and a link itself unless `follow`.
-fn attributes(path: &Path, access: u32, follow: bool) -> io::Result<fs::File> {
-    let link = if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+/// The file or directory at `path`, opened only to read or set its attributes, and a link itself unless `resolve`.
+fn attributes(path: &Path, access: u32, resolve: bool) -> io::Result<fs::File> {
+    let link = if resolve { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
     fs::OpenOptions::new()
         .access_mode(access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link)
         .open(path)
 }
 
-/// The volume serial, file index, link count and length of the file at `path`, or of a link itself unless `follow`.
+/// The volume serial, file index, link count and length of the file at `path`, or of a link itself unless `resolve`.
 #[allow(unsafe_code)]
-pub fn information(path: &Path, follow: bool) -> Option<(u32, u64, u32, u64)> {
-    let file = attributes(path, FILE_READ_ATTRIBUTES, follow).ok()?;
+pub fn information(path: &Path, resolve: bool) -> Option<(u32, u64, u32, u64)> {
+    let file = attributes(path, FILE_READ_ATTRIBUTES, resolve).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open, and `info` is a buffer of the type that the call writes.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) } == 0 {
@@ -105,7 +106,7 @@ pub fn copy(source: &Path, destination: &Path) -> io::Result<()> {
     touch(destination)
 }
 
-/// Renames `from` to `to` as `fs::rename` does, and tries again while another process holds a file open.
+/// Renames `from` to `to` as `fs::rename` does, and tries again while another process has a file open.
 ///
 /// A scanner such as Defender opens a file once it is closed, and a directory then cannot move. The tries wait 150 ms
 /// in all, and then the last error stands. A directory at `to` is never replaced, so that rename fails at once.
@@ -175,7 +176,7 @@ fn clones(file: &fs::File) -> bool {
     let mut flags = 0;
     let null = std::ptr::null_mut();
     // SAFETY: the handle is open, and every buffer that is not null is a `u32` that the call writes.
-    let asked = unsafe {
+    let status = unsafe {
         GetVolumeInformationByHandleW(
             file.as_raw_handle() as HANDLE,
             null,
@@ -187,7 +188,7 @@ fn clones(file: &fs::File) -> bool {
             0,
         )
     };
-    asked != 0 && flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
+    status != 0 && flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
 }
 
 /// Clones `source` to `destination` with `FSCTL_DUPLICATE_EXTENTS_TO_FILE`, as a file that shares its blocks.
@@ -291,15 +292,15 @@ pub fn parent_id() -> u32 {
 pub fn space(path: &Path) -> (u64, u64) {
     let (mut available, mut total) = (0, 0);
     // SAFETY: the path is NUL-terminated, and each pointer that is not null is a `u64` that the call writes.
-    let asked = unsafe {
+    let status = unsafe {
         GetDiskFreeSpaceExW(wide(path).as_ptr(), &mut available, &mut total, std::ptr::null_mut())
     };
-    if asked == 0 { (0, 0) } else { (total, available) }
+    if status == 0 { (0, 0) } else { (total, available) }
 }
 
 /// The short (8.3) spelling of `root`, where its volume gives it one that differs.
 #[allow(unsafe_code)]
-fn short_spelling(root: &str) -> Option<String> {
+fn short_name(root: &str) -> Option<String> {
     let long = wide(Path::new(root));
     // SAFETY: the path is NUL-terminated, and a null buffer of length 0 asks only for the length.
     let length = unsafe { GetShortPathNameW(long.as_ptr(), std::ptr::null_mut(), 0) };
@@ -311,7 +312,8 @@ fn short_spelling(root: &str) -> Option<String> {
     (written != 0 && !short.eq_ignore_ascii_case(root)).then_some(short)
 }
 
-/// Whether `root`, which ends in `\`, is spelled as Windows spells it once it resolves every link and drive mapping.
+/// Whether `root`, which ends in `\`, is written in the form that Windows gives it once it resolves every link and
+/// drive mapping.
 ///
 /// It must be a local path of a drive letter, in ASCII without a space, `/` or quote, and at most [`LONGEST_ROOT`]
 /// long. Any other spelling runs uncached, as that of a `subst` or network drive, a short name or another case does.
@@ -339,30 +341,30 @@ pub fn is_canonical(root: &str) -> bool {
 /// Whether a key can cover a crate with `roots` and the keyed `values`, which name paths in its arguments or variables.
 ///
 /// Both roots must be canonical. A key hashes what a value names under the target directory only where the value starts
-/// with the root byte for byte, so a value must not name it in another spelling, such as `C:` for `c:` or `/` for `\`.
+/// with the root byte for byte. So a value must not name it in another spelling, such as `C:` for `c:` or `/` for `\`.
 pub fn is_keyable<'a>(roots: &Roots, values: impl IntoIterator<Item = &'a str>) -> bool {
-    let other_spelling = |scan: Scan| {
+    let in_other_form = |scan: Scan| {
         values.into_iter().any(|value| scan.contains(roots.normalized(value).as_bytes()))
     };
     is_canonical(&roots.target)
         && is_canonical(&roots.cargo_home)
-        && !other_spelling(scan(&[&roots.target]))
+        && !in_other_form(scan(&[&roots.target]))
 }
 
 /// The scan for baked paths that finds `roots` and their short spellings.
 pub fn scan(roots: &[&str]) -> Scan {
-    let short = Vec::from_iter(roots.iter().filter_map(|root| short_spelling(root)));
+    let short = Vec::from_iter(roots.iter().filter_map(|root| short_name(root)));
     Scan::new(&Vec::from_iter(roots.iter().copied().chain(short.iter().map(String::as_str))))
 }
 
-/// Whether `text` holds a spelling of any of `roots`, as [`scan`] finds them.
+/// Whether `text` contains a spelling of any of `roots`, as [`scan`] finds them.
 pub fn contains(text: &str, roots: &[&str]) -> bool {
     scan(roots).contains(text.as_bytes())
 }
 
 /// The versions of MSVC and of the Windows SDK that are installed, one per line.
 ///
-/// The `cc` crate finds MSVC through Visual Studio rather than PATH, and each update installs a version of its own, so
+/// The `cc` crate finds MSVC through Visual Studio rather than PATH, and each update installs a version of its own. So
 /// the key of a build script's run changes with an update.
 pub fn toolchains() -> String {
     let mut found = Vec::new();
@@ -385,7 +387,7 @@ pub fn toolchains() -> String {
     String::from_iter(found.iter().map(|path| format!("{}\n", path.display())))
 }
 
-/// `%LOCALAPPDATA%`, which holds the store unless `XDG_CACHE_HOME` names another directory.
+/// `%LOCALAPPDATA%`, which contains the store unless `XDG_CACHE_HOME` names another directory.
 ///
 /// A target directory on another volume, such as a Dev Drive, leaves its crates uncached as `other-filesystem`.
 pub fn cache_home() -> PathBuf {
@@ -467,7 +469,7 @@ pub mod session {
     /// Does nothing, because the page cache of a clone on Windows is not measured.
     pub fn read_later(_: &Unit, _: &Path) {}
 
-    /// Whether a compile of an own crate would be carried but for ThinLTO, which never holds without sessions.
+    /// Whether a compile of an own crate would be carried but for ThinLTO, which is always false without sessions.
     pub fn local_thin_lto(_: &[String]) -> bool {
         false
     }

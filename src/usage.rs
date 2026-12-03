@@ -1,9 +1,11 @@
-//! The bytes that the files under a path take on disk, which their removal would free where nothing else holds them.
+//! The bytes that the files under a path take on disk, which their removal frees unless other files share them.
 //!
 //! A block that several files share is a [`Piece`] of the [`Usage`] of each, counted once by whoever sums them.
-//!   - A file with several links is a [`Key::Inode`], which holds as many files as its links.
-//!   - On APFS, a file that shares all its blocks with clones is a [`Key::Clone`], which holds as many as its clones.
-//!   - On XFS and btrfs, an extent that FIEMAP flags as shared is a [`Key::Extent`], whose holders are not known.
+//!   - A file with several links is a [`Key::Inode`], which stands for as many files as it has links.
+//!   - On APFS, a file that shares all its blocks with clones is a [`Key::Clone`], which stands for as many files as
+//!     its clones.
+//!   - On XFS and btrfs, an extent that FIEMAP flags as shared is a [`Key::Extent`], and the files that
+//!     share it are not known.
 //!
 //! A clone that was partly written shares the rest of its blocks with its source, which only XFS and btrfs report. On
 //! APFS it counts all of its blocks, because the private size of a file can lag behind a write.
@@ -21,16 +23,16 @@ pub enum Key {
     Extent(u64),
 }
 
-/// Blocks that other files may share, which take `bytes` on disk once whatever the number of files that hold them.
+/// Blocks that other files may share, which take `bytes` on disk once whatever the number of files that share them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub key: Key,
-    /// The number of files that hold the blocks, where the filesystem tells it.
-    pub holders: Option<u64>,
+    /// The number of files that share the blocks, where the filesystem tells it.
+    pub file_count: Option<u64>,
     pub bytes: u64,
 }
 
-/// The bytes that only the files under a path hold, and the pieces that they may share with other files.
+/// The bytes that only the files under a path take, and the pieces that they may share with other files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub own: u64,
@@ -45,13 +47,13 @@ impl Piece {
             Key::Clone(key) => ('c', key),
             Key::Extent(key) => ('e', key),
         };
-        let holders = self.holders.map_or_else(|| "-".to_string(), |holders| holders.to_string());
-        format!("{kind}{key}:{holders}:{}", self.bytes)
+        let file_count = self.file_count.map_or_else(|| "-".to_string(), |count| count.to_string());
+        format!("{kind}{key}:{file_count}:{}", self.bytes)
     }
 
     pub fn parse(word: &str) -> Option<Piece> {
         let mut fields = word.split(':');
-        let (key, holders, bytes) = (fields.next()?, fields.next()?, fields.next()?);
+        let (key, file_count, bytes) = (fields.next()?, fields.next()?, fields.next()?);
         let number = key.get(1..)?.parse().ok()?;
         let key = match key.get(..1)? {
             "i" => Key::Inode(number),
@@ -59,16 +61,16 @@ impl Piece {
             "e" => Key::Extent(number),
             _ => return None,
         };
-        let holders = if holders == "-" { None } else { Some(holders.parse().ok()?) };
-        Some(Piece { key, holders, bytes: bytes.parse().ok()? })
+        let file_count = if file_count == "-" { None } else { Some(file_count.parse().ok()?) };
+        Some(Piece { key, file_count, bytes: bytes.parse().ok()? })
     }
 
-    /// Whether the files that `held` counts hold all of the blocks, so that their removal would free them.
+    /// Whether the files that `owners` counts are all that share the blocks, so that their removal would free them.
     ///
-    /// An extent without a count of holders is held elsewhere too where only one file is known to hold it, because
-    /// FIEMAP flags it as shared. Where two files hold it, it counts as theirs alone.
-    pub fn freed_by(&self, held: u64) -> bool {
-        self.holders.map_or(held >= 2, |holders| held >= holders)
+    /// An extent without a file count is shared elsewhere too where only one file is known to use it, because FIEMAP
+    /// flags it as shared. Where two files use it, it counts as theirs alone.
+    pub fn freed_by(&self, owners: u64) -> bool {
+        self.file_count.map_or(owners >= 2, |count| owners >= count)
     }
 }
 
@@ -142,7 +144,7 @@ fn scan_one_by_one(directory: &Path) -> Vec<Child> {
 /// The usage that a file of `links` links, of the identity `inode`, adds where `alone` is its usage as one link.
 fn linked(usage: &mut Usage, inode: u64, links: u64, alone: u64) {
     if links > 1 {
-        usage.shared.push(Piece { key: Key::Inode(inode), holders: Some(links), bytes: alone });
+        usage.shared.push(Piece { key: Key::Inode(inode), file_count: Some(links), bytes: alone });
     } else {
         usage.own += alone;
     }
@@ -211,7 +213,7 @@ mod platform {
         }
     }
 
-    /// The options under which a record holds every attribute that it asks for, and its mask says which are valid.
+    /// The options under which a record contains every attribute that it asks for, and its mask says which are valid.
     const OPTIONS: u32 = libc::FSOPT_NOFOLLOW | libc::FSOPT_PACK_INVAL_ATTRS;
 
     /// The options of [`attributes`], whose clone ids are extended attributes.
@@ -226,7 +228,7 @@ mod platform {
     }
 
     /// The name and type in a record, which follow its length and the returned mask of five groups.
-    fn named(bytes: &[u8]) -> Option<(Vec<u8>, u32)> {
+    fn name_and_kind(bytes: &[u8]) -> Option<(Vec<u8>, u32)> {
         let offset = i32::from_ne_bytes(bytes.get(24..28)?.try_into().ok()?);
         let length = usize::try_from(u32_at(bytes, 28)?).ok()?;
         let start = usize::try_from(24 + offset).ok()?;
@@ -238,7 +240,7 @@ mod platform {
     ///
     /// A directory has no attributes of a file, which the record leaves out rather than packs.
     fn record(bytes: &[u8]) -> Option<Record> {
-        let (name, kind) = named(bytes)?;
+        let (name, kind) = name_and_kind(bytes)?;
         let inode = u64_at(bytes, 36)?;
         if kind == VDIR {
             return Some(Record { name, kind, inode, links: 1, allocated: 0, clone: None });
@@ -256,8 +258,11 @@ mod platform {
     fn add(usage: &mut Usage, record: &Record) {
         match record.clone {
             Some((id, clones)) if clones > 1 && record.links <= 1 => {
-                let piece =
-                    Piece { key: Key::Clone(id), holders: Some(clones), bytes: record.allocated };
+                let piece = Piece {
+                    key: Key::Clone(id),
+                    file_count: Some(clones),
+                    bytes: record.allocated,
+                };
                 usage.shared.push(piece);
             }
             _ => super::linked(usage, record.inode, record.links, record.allocated),
@@ -285,7 +290,7 @@ mod platform {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         let (mut list, mut buffer) = (attributes(), [0u8; 1024]);
         // SAFETY: `path` is NUL-terminated, and the call writes at most the length of the buffer that it is given.
-        let asked = unsafe {
+        let status = unsafe {
             libc::getattrlist(
                 path.as_ptr(),
                 (&raw mut list).cast(),
@@ -294,7 +299,7 @@ mod platform {
                 EXTENDED,
             )
         };
-        if asked != 0 {
+        if status != 0 {
             return None;
         }
         record(&buffer)
@@ -356,7 +361,7 @@ mod platform {
     pub fn scan(directory: &Path) -> Vec<Child> {
         // The mtime is a timespec of seconds and nanoseconds, and the sizes of a file follow it.
         let child = |bytes: &[u8]| {
-            let (name, kind) = named(bytes)?;
+            let (name, kind) = name_and_kind(bytes)?;
             let path = directory.join(OsStr::from_bytes(&name));
             let modified = u64_at(bytes, 36)?;
             if kind == VDIR {
@@ -474,7 +479,7 @@ mod platform {
             for extent in mapped {
                 if extent.flags & SHARED != 0 && extent.flags & PLACELESS == 0 {
                     let key = Key::Extent(extent.physical);
-                    added.shared.push(Piece { key, holders: None, bytes: extent.length });
+                    added.shared.push(Piece { key, file_count: None, bytes: extent.length });
                 } else {
                     added.own += extent.length;
                 }

@@ -2,7 +2,7 @@
 //!
 //! A run is keyed by the script binary, the compiler, the working directory and the variables that cargo gives a
 //! script. Each variable that the stored run named in `rerun-if-env-changed` selects among the entries of one key. An
-//! entry holds the OUT_DIR tree with the stdout and stderr of the script, and a file that contains the path of the
+//! entry stores the OUT_DIR tree with the stdout and stderr of the script, and a file that contains the path of the
 //! target directory is stored through the placeholders. CFLAGS and CXXFLAGS gain a prefix map of the target directory,
 //! so the C objects of a run can be stored. A failure before the real script starts, or of a run with the prefix map,
 //! leaves the script to run uncached in cargo's environment. A symlink of OUT_DIR is stored in the entry's `links`,
@@ -125,7 +125,7 @@ pub fn replay_or_run(real: &Path, run: Result<Run, &'static str>, store: &Path) 
 #[cfg(test)]
 #[cfg(unix)]
 pub const UNKEYED_CARGO: &[(&str, &str)] = &[
-    ("NUM_JOBS", "the parallelism of the build, which a script spends and does not write"),
+    ("NUM_JOBS", "the parallelism of the build, which does not change what a script writes"),
     ("CARGO_MAKEFLAGS", "the descriptors of cargo's jobserver, which differ in every build"),
     ("RUSTC_WRAPPER", "a wrapper such as trucker, which does not change what rustc writes"),
     ("RUSTC_WORKSPACE_WRAPPER", "a wrapper that cargo sets only for workspace members"),
@@ -415,7 +415,7 @@ impl Run {
 
     /// Replaces OUT_DIR with a copy of `from`, and writes a text file that contains one of `roots` through `local`.
     ///
-    /// The copy is staged beside OUT_DIR and renamed into place, so a failure leaves OUT_DIR as it was.
+    /// The copy is staged in a sibling of OUT_DIR and renamed into place, so a failure leaves OUT_DIR as it was.
     #[cfg(unix)]
     fn adopt(
         &self,
@@ -683,7 +683,7 @@ impl Run {
     /// The kind and target of the symlink at `name` in `out_dir`, or why an entry cannot store it.
     ///
     /// A relative target without `..` stays under the directory of the link and is kept as written, as `inside`. Any
-    /// other target is kept as the absolute path that it names, as `absolute` or `relative`, where both of these hold.
+    /// other target is kept as the absolute path that it names, as `absolute` or `relative`, where both of these apply.
     /// - The path lies in `out_dir`, or in a source of the registry or of a git checkout, which never changes.
     /// - The path resolves where it reads, so no `..` follows a symlink.
     #[cfg(unix)]
@@ -748,7 +748,7 @@ impl Run {
         Ok(rooted)
     }
 
-    /// Fails where `links` describes a symlink, which an entry on Windows never holds.
+    /// Fails where `links` describes a symlink, which an entry on Windows never contains.
     #[cfg(windows)]
     fn make_links(
         &self,

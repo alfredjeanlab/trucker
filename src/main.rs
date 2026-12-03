@@ -2,7 +2,7 @@
 //!
 //! A crate of the registry, of a git dependency or of a git worktree is compiled once per key and cloned into each
 //! later build. A key is as sound as cargo's own rebuild checks, which miss a file or variable that a proc macro or
-//! build script reads without declaring it, and also covers the files of the package of an own crate. An invocation
+//! build script reads without declaring it. A key also covers the files of the package of an own crate. An invocation
 //! whose outputs cannot be predicted from a key runs rustc uncached, and one by a rustc older than 1.100 runs it
 //! untouched. The wrapper also stands in for each third-party build script that it compiles, and replays the runs of
 //! the script.
@@ -353,7 +353,7 @@ fn cached(
         }
         compiled = compile(rustc, args, unit, slot.as_ref(), cargo, &mut forwarded)?;
     }
-    let Compiled { code, stderr, held } = compiled;
+    let Compiled { code, stderr, deferred } = compiled;
     let outputs = unit.outputs();
     let (dep_info, scanned): (Vec<_>, Vec<_>) = outputs
         .iter()
@@ -376,7 +376,7 @@ fn cached(
         return Ok(("passthrough baked-slot".to_string(), code));
     }
     let earlier = std::mem::take(&mut forwarded);
-    for line in held.into_iter().flatten() {
+    for line in deferred.into_iter().flatten() {
         forward(cargo, &earlier, &mut forwarded, line);
     }
     let code = code.unwrap_or(1);
@@ -444,23 +444,23 @@ fn cached(
     Ok((stored.map_or_else(|reason| format!("passthrough {reason}"), |()| miss.to_string()), code))
 }
 
-/// The exit code and stderr of one run of rustc, and the lines of stderr that it held back from cargo.
+/// The exit code and stderr of one run of rustc, and the lines of stderr that it withheld from cargo.
 struct Compiled {
     code: Option<i32>,
     stderr: Vec<u8>,
     /// The lines after the dep-info notification of a compile in a slot whose dep-info reads a variable that names the
     /// slot.
     ///
-    /// Such a crate is likely to be compiled again. cargo must not start a dependent from the metadata of the slot,
-    /// because its hash differs from that of the compile that stands. It is `None` where nothing was held back.
-    held: Option<Vec<Vec<u8>>>,
+    /// Such a crate is likely to be compiled again. Its hash differs from that of the compile that stands, so cargo
+    /// must not start a dependent from the metadata of the slot. It is `None` where nothing was withheld.
+    deferred: Option<Vec<Vec<u8>>>,
 }
 
 /// Runs rustc for `unit`, in `slot` where there is one, and returns its exit code and stderr.
 ///
 /// Each line of stderr goes to `cargo` through [`forward`] as it arrives, so cargo starts the dependents once the
 /// metadata is written. A line is skipped where `forwarded` records that an earlier run of the same invocation passed
-/// it on, or held back into [`Compiled::held`].
+/// it on, or deferred it into [`Compiled::deferred`].
 fn compile(
     rustc: &str,
     args: &[String],
@@ -479,7 +479,7 @@ fn compile(
         None => command.args(args).current_dir(&unit.directory),
     };
     let mut child = command.stderr(Stdio::piped()).spawn().map_err(|_| "rustc-not-started")?;
-    let (mut stderr, mut line, mut held) = (Vec::new(), Vec::new(), None::<Vec<Vec<u8>>>);
+    let (mut stderr, mut line, mut deferred) = (Vec::new(), Vec::new(), None::<Vec<Vec<u8>>>);
     let earlier = std::mem::take(forwarded);
     let mut pipe = child.stderr.take().map(io::BufReader::new);
     while pipe
@@ -492,16 +492,16 @@ fn compile(
         }
         stderr.extend_from_slice(&line);
         let dep_info = is_notification(&line, "dep-info");
-        match &mut held {
-            Some(held) => held.push(std::mem::take(&mut line)),
+        match &mut deferred {
+            Some(deferred) => deferred.push(std::mem::take(&mut line)),
             None => forward(cargo, &earlier, forwarded, std::mem::take(&mut line)),
         }
         if dep_info && slot.is_some_and(|slot| slot.reads_itself(unit)) {
-            held.get_or_insert_default();
+            deferred.get_or_insert_default();
         }
     }
     forwarded.extend(earlier);
-    Ok(Compiled { code: child.wait().ok().and_then(|status| status.code()), stderr, held })
+    Ok(Compiled { code: child.wait().ok().and_then(|status| status.code()), stderr, deferred })
 }
 
 /// Passes `line` on to `cargo` unless `earlier` shows that an earlier run passed it on, and records it in `forwarded`.
@@ -529,11 +529,11 @@ fn is_notification(line: &[u8], emit: &str) -> bool {
 }
 
 /// Fails the compile of `unit` in a slot whose output names the slot, after cargo was told that its metadata was
-/// written, and returns the outcome.
+/// written.
 ///
 /// A dependent may already have started from that metadata, and a compile in the worktree would give its library
 /// another hash. So the outputs are removed instead, and cargo compiles the crate and then its dependents in the next
-/// build. The crate is never carried again.
+/// build. The crate is never carried again. Returns the outcome.
 fn late_bake(unit: &Unit, name: &str, cargo: &mut dyn Write) -> (String, i32) {
     for output in unit.outputs().unwrap_or_default() {
         let _ = fs::remove_file(output);
@@ -548,7 +548,7 @@ fn late_bake(unit: &Unit, name: &str, cargo: &mut dyn Write) -> (String, i32) {
 
 /// Rewrites the `dep_info` that rustc wrote in `slot` to name the paths of the worktree.
 ///
-/// Each file is written beside itself and renamed into place, so cargo never reads a part of one.
+/// Each file is written to a sibling path and renamed into place, so cargo never reads a part of one.
 fn localize_dep_info(dep_info: &[PathBuf], slot: &session::Slot) -> io::Result<()> {
     for path in dep_info {
         let text = match fs::read_to_string(path) {
@@ -596,7 +596,7 @@ fn since(time: &str) -> Option<u64> {
 /// The empty start takes every other outcome, such as a note.
 const ORDER: [&str; 4] = ["hit", "miss", "passthrough ", ""];
 
-/// The plain description of each outcome that the log can hold, which `trucker stats` prints after its code.
+/// The plain description of each outcome that the log can record, which `trucker stats` prints after its code.
 ///
 /// The table of README.md describes each one more fully. A note of `note unkept-session` ends with the kind of its
 /// error, which the code keeps.
@@ -667,8 +667,11 @@ fn described(outcome: &str) -> Option<&'static str> {
     OUTCOMES.iter().find(|(code, _)| matches(code)).map(|(_, description)| *description)
 }
 
-/// The count, the total time, the code and the description of each outcome in the log of `store`, then the share of
-/// the hits and misses that hit, and the cap of the store.
+/// The report on the log of `store`, which contains the parts below in order.
+///
+/// - The count, the total time, the code and the description of each outcome in the log.
+/// - The share of the hits and misses that hit.
+/// - The cap of the store.
 ///
 /// It is `None` where `args` are not valid.
 fn stats(args: &[String], store: &Path) -> Option<String> {

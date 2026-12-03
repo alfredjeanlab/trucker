@@ -4,7 +4,10 @@ README.md says what trucker is, how it is used and configured, and where it runs
 
 Agents may never add anything to README.md.  README.md must only be authored by humans.
 
-    make check    # fmt, clippy with warnings denied, and every test
+    make check    # fmt, the strings, identifiers and docs of claude@5, clippy with warnings denied, and every test
+
+`prosecop`, which `cargo install prosecop` or `brew install alfredjeanlab/tap/prosecop` installs, checks the messages in
+string literals, the words of identifiers and the prose of docs.
 
 The repository builds itself through `.cargo/rustc-wrapper`, which runs the installed trucker where there is one and
 rustc alone where there is not. A branch's own binary is tested by naming it in `RUSTC_WRAPPER`. `tests/linux.sh`
@@ -75,9 +78,9 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     CARGO_HOME and the worktree enter a key through placeholders, so two worktrees of one repository compute the same
     key. What rustc names only in its dep-info, such as a source of an own crate or a file of OUT_DIR, selects among
     the entries of one key. A file that an argument names for rustc or the linker, such as an object in a link
-    argument, enters by its contents, because rustc leaves it out of its dep-info. The blind spot, as for cargo, is what
-    a proc macro or build script reads without declaring it, such as a variable, a database, or a file outside the
-    walks that [Own crates](#own-crates) describes.
+    argument, enters by its contents, because rustc leaves it out of its dep-info. As for cargo, a key does not cover
+    what a proc macro or build script reads without declaring it, such as a variable, a database, or a file outside
+    the walks that [Own crates](#own-crates) describes.
   - `store.rs` owns the entries. An entry is staged in a directory of its own and renamed into place, so a reader
     finds it whole or missing. A miss compiles under the lock of the entry that its inputs select, so a process with
     other sources never waits. A probe finds out once per store whether its filesystem clones, and a copy is renamed
@@ -186,8 +189,8 @@ with OUT_DIR at a fixed path in the store. Its outputs are rewritten through the
 and the fixed directory is removed. A marker sends later misses of the key straight to that run.
 
   - A script of a package that declares `links` runs at the fixed OUT_DIR first, outside Windows.
-  - Where the retry fails, still bakes the path, writes outside its OUT_DIR or changes a file that the key covers, the
-    run in cargo's environment is what cargo gets, and the key is marked `never` until gc removes the marker.
+  - Where the retry fails, still bakes the path, writes outside its OUT_DIR or changes a file that the key covers,
+    cargo gets the outputs of the run in its own environment, and the key is marked `never` until gc removes the marker.
 
 ### Symlinks in OUT_DIR
 

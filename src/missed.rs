@@ -19,18 +19,18 @@ use crate::unit::{self, Parts, Roots, Unit};
 pub const NOTE: &str = "note missed ";
 
 /// The most stems that a note names among the libraries that differ, which keeps the line of a large binary short.
-const NAMED_LIBRARIES: usize = 8;
+const MAX_LIBRARIES: usize = 8;
 
 /// The most files that a note names among those that differ in one tree.
-const NAMED_FILES: usize = 3;
+const MAX_FILES: usize = 3;
 
 /// The most causes that the report lists, because a person or an agent reads every line.
-const LISTED_CAUSES: usize = 5;
+const MAX_CAUSES: usize = 5;
 
 /// The most crates that the report names among the dependents of a cause.
-const NAMED_DEPENDENTS: usize = 3;
+const MAX_DEPENDENTS: usize = 3;
 
-/// The parts of the key of one compile, as a memo of [`Miss::remember`] holds them.
+/// The parts of the key of one compile, as a memo of [`Miss::remember`] stores them.
 struct Record {
     roots: Roots,
     /// The name of the entry that the reads of the key selected, or an empty string.
@@ -157,25 +157,25 @@ impl<'a> Miss<'a> {
                 .map(|_| argument)
         });
         let hashes = Vec::from_iter(hashes).join(" ");
-        let mut named = BTreeMap::from([("rustc".to_string(), digest([&parts.compiler]))]);
+        let mut digests = BTreeMap::from([("rustc".to_string(), digest([&parts.compiler]))]);
         for (name, value) in &parts.variables {
-            named.insert(format!("env {name}"), digest([value]));
+            digests.insert(format!("env {name}"), digest([value]));
         }
         for (tree, hash) in &parts.trees {
-            named.insert(
+            digests.insert(
                 format!("tree {tree}"),
                 blake3::Hash::from_bytes(*hash).to_hex().to_string(),
             );
         }
-        for (path, hash) in &parts.named {
-            named.insert(
+        for (path, hash) in &parts.argument_files {
+            digests.insert(
                 format!("named {path}"),
                 blake3::Hash::from_bytes(*hash).to_hex().to_string(),
             );
         }
         for (link, hash) in &parts.links {
             let hash = hash.as_ref().map_or(&b"default"[..], |hash| hash.as_bytes());
-            named.insert(format!("link {link}"), digest([hash]));
+            digests.insert(format!("link {link}"), digest([hash]));
         }
         // The libraries of a stem are digested by the start of each one's hash, which the key computed already.
         let (mut libraries, mut stems) = (BTreeMap::new(), BTreeMap::new());
@@ -190,7 +190,7 @@ impl<'a> Miss<'a> {
             cargo_home: unit.roots.cargo_home.clone(),
             worktree: unit.roots.worktree.clone(),
         };
-        let record = Record { roots, variant: variant.to_string(), parts: named, libraries };
+        let record = Record { roots, variant: variant.to_string(), parts: digests, libraries };
         Miss { family, unhashed, hashes, record, stems }
     }
 
@@ -252,11 +252,11 @@ impl<'a> Miss<'a> {
         changed.sort();
         let removed =
             earlier.libraries.keys().filter(|name| !current.libraries.contains_key(*name));
-        let named = Vec::from_iter(changed.iter().take(NAMED_LIBRARIES).copied());
-        let more = changed.len() - named.len() + removed.count();
-        if named.len() + more > 0 {
+        let changed_stems = Vec::from_iter(changed.iter().take(MAX_LIBRARIES).copied());
+        let more = changed.len() - changed_stems.len() + removed.count();
+        if changed_stems.len() + more > 0 {
             let at = reasons.iter().position(|reason| rank(reason) > 2).unwrap_or(reasons.len());
-            reasons.insert(at, format!("libraries {}", joined(&named, more)));
+            reasons.insert(at, format!("libraries {}", joined(&changed_stems, more)));
         }
         if reasons.is_empty() {
             reasons.push(
@@ -275,7 +275,7 @@ impl<'a> Miss<'a> {
         let current = &self.record.roots;
         let (here, there) = (current.localized(tree), earlier.roots.localized(tree));
         if here == there {
-            return format!("tree {tree}, which this target rewrote since");
+            return format!("tree {tree}, rewritten since by this target");
         }
         let mut hash = None;
         let mut fed = |bytes: &[u8]| hash = Some(blake3::Hash::from_slice(bytes).ok());
@@ -295,10 +295,10 @@ impl<'a> Miss<'a> {
         // A control character in the name of a file would end the line of the note.
         let name = |path: &PathBuf| path.to_string_lossy().replace(char::is_control, "?");
         let differing = Vec::from_iter(differing.map(name));
-        let named = Vec::from_iter(differing.iter().take(NAMED_FILES).map(String::as_str));
+        let files = Vec::from_iter(differing.iter().take(MAX_FILES).map(String::as_str));
         match differing.len() {
             0 => format!("tree {tree}"),
-            count => format!("tree {tree} in {}", joined(&named, count - named.len())),
+            count => format!("tree {tree} in {}", joined(&files, count - files.len())),
         }
     }
 }
@@ -355,9 +355,9 @@ impl<'a> Note<'a> {
 
     /// The stems of the libraries that differ.
     fn libraries(&self) -> Vec<&'a str> {
-        let named = self.reasons.iter().find_map(|reason| reason.strip_prefix("libraries "));
-        let named = named.map(|named| named.split(" and ").next().unwrap_or(named));
-        named.into_iter().flat_map(|named| named.split(", ")).collect()
+        let stems = self.reasons.iter().find_map(|reason| reason.strip_prefix("libraries "));
+        let stems = stems.map(|stems| stems.split(" and ").next().unwrap_or(stems));
+        stems.into_iter().flat_map(|stems| stems.split(", ")).collect()
     }
 
     /// What each reason other than the libraries says differs, without what the comparison found.
@@ -419,7 +419,10 @@ fn clause(reason: &str) -> String {
             None => match rest.split_once(", ") {
                 Some((tree, state)) => {
                     let state = match state {
-                        "which this target rewrote since" => "which a later build rewrote here",
+                        // Older logs carry the earlier wording of the same note.
+                        "rewritten since by this target" | "which this target rewrote since" => {
+                            "rewritten here by a later build"
+                        }
                         state => state,
                     };
                     format!("the library folder {tree}, {state}, differs")
@@ -452,7 +455,7 @@ fn seconds(milliseconds: u64) -> f64 {
     milliseconds as f64 / 1000.0
 }
 
-/// The package whose build directory holds the tree that `subject` names, if it names one.
+/// The package whose build directory contains the tree that `subject` names, if it names one.
 fn owner(subject: &str) -> Option<&str> {
     let mut components = subject.strip_prefix("tree ")?.split('/');
     components.find(|component| *component == "build")?;
@@ -461,11 +464,13 @@ fn owner(subject: &str) -> Option<&str> {
 
 /// The causes of the misses that `notes` describe, as the index of each note's causes.
 ///
-/// A note follows from the latest earlier note of each library that differs, and of each tree of another package that
-/// differs, because cargo passes the link search directories of a build script to every dependent. It is a cause
-/// itself where it follows from no note, or where it differs in a part that none of those notes names.
+/// A note follows from the latest earlier note of every library that differs, and of each tree of another package that
+/// differs. The trees count because cargo passes the link search directories of a build script to every dependent. A
+/// note is a cause itself where it does not follow from any note, or where it differs in a part that none of those
+/// notes names.
 fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
-    let (mut latest, mut named) = (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new());
+    let (mut latest, mut by_subject) =
+        (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new());
     let (mut causes, mut subjects) = (Vec::<BTreeSet<usize>>::new(), Vec::<BTreeSet<&str>>::new());
     for (at, note) in notes.iter().enumerate() {
         let libraries = note.libraries().into_iter().filter_map(|stem| latest.get(stem));
@@ -474,7 +479,7 @@ fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
             .subjects()
             .filter(|subject| package(subject).is_some_and(|package| package != note.name));
         let upstream =
-            Vec::from_iter(libraries.chain(trees.filter_map(|tree| named.get(tree))).copied());
+            Vec::from_iter(libraries.chain(trees.filter_map(|tree| by_subject.get(tree))).copied());
         let inherited =
             BTreeSet::from_iter(upstream.iter().flat_map(|&up| subjects[up].iter().copied()));
         let follows =
@@ -484,7 +489,7 @@ fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
             false => BTreeSet::from([at]),
         });
         subjects.push(inherited.into_iter().chain(note.subjects()).collect());
-        named.extend(note.subjects().map(|subject| (subject, at)));
+        by_subject.extend(note.subjects().map(|subject| (subject, at)));
         latest.insert(note.stem, at);
     }
     causes
@@ -534,7 +539,7 @@ pub fn report(args: &[String], store: &Path) -> Option<String> {
 }
 
 /// The time that the misses of `notes` at `indices` took.
-fn took<'a>(notes: &[Note], indices: impl IntoIterator<Item = &'a usize>) -> u64 {
+fn spent<'a>(notes: &[Note], indices: impl IntoIterator<Item = &'a usize>) -> u64 {
     indices.into_iter().map(|&at| notes[at].milliseconds).sum()
 }
 
@@ -556,7 +561,7 @@ fn ranked(notes: &[Note], causes: &[BTreeSet<usize>], misses: usize, start: u64)
         }
     }
     let mut rows = Vec::from_iter(rows.into_values().map(|(roots, dependents)| {
-        (took(notes, &roots) + took(notes, &dependents), roots, dependents)
+        (spent(notes, &roots) + spent(notes, &dependents), roots, dependents)
     }));
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let followed = causes.iter().enumerate().filter(|(at, causes)| !causes.contains(at)).count();
@@ -582,9 +587,9 @@ fn ranked(notes: &[Note], causes: &[BTreeSet<usize>], misses: usize, start: u64)
             misses - count
         );
     }
-    let listed = rows.iter().take(LISTED_CAUSES);
-    let width = listed.clone().map(|(_, roots, _)| notes[roots[0]].name.len()).max().unwrap_or(0);
-    for (total, roots, dependents) in listed {
+    let top = rows.iter().take(MAX_CAUSES);
+    let width = top.clone().map(|(_, roots, _)| notes[roots[0]].name.len()).max().unwrap_or(0);
+    for (total, roots, dependents) in top {
         let newest = &notes[*roots.last().unwrap_or(&0)];
         let times = match roots.len() {
             1 => "once".to_string(),
@@ -599,8 +604,8 @@ fn ranked(notes: &[Note], causes: &[BTreeSet<usize>], misses: usize, start: u64)
         );
         if !dependents.is_empty() {
             let names = BTreeSet::from_iter(dependents.iter().map(|&at| notes[at].name));
-            let named = Vec::from_iter(names.iter().take(NAMED_DEPENDENTS).copied());
-            let more = names.len() - named.len();
+            let first = Vec::from_iter(names.iter().take(MAX_DEPENDENTS).copied());
+            let more = names.len() - first.len();
             let crates = match names.len() {
                 1 => "1 crate that uses it".to_string(),
                 count => format!("{count} crates that use it"),
@@ -609,17 +614,17 @@ fn ranked(notes: &[Note], causes: &[BTreeSet<usize>], misses: usize, start: u64)
                 count if count == names.len() => String::new(),
                 count => format!(" {count} times"),
             };
-            let time = seconds(took(notes, dependents));
+            let time = seconds(spent(notes, dependents));
             let _ = writeln!(
                 text,
                 "            {:width$} | then {crates} missed{times} in {time:.1} s: {}",
                 "",
-                joined(&named, more)
+                joined(&first, more)
             );
         }
     }
-    if rows.len() > LISTED_CAUSES {
-        let rest = &rows[LISTED_CAUSES..];
+    if rows.len() > MAX_CAUSES {
+        let rest = &rows[MAX_CAUSES..];
         let time = seconds(rest.iter().map(|(total, _, _)| total).sum());
         let _ = writeln!(text, "and {} more causes took {time:.1} s", rest.len());
     }

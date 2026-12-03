@@ -90,9 +90,10 @@ def size(n):
 
 
 def steps(dirs):
-    """The records of steps.jsonl in each of `dirs`, each with the directory it came from. A tool's rows of one
-    project on one filesystem come from the latest directory that measured them, so that each such set of rows comes
-    from one build of the tool."""
+    """The records of steps.jsonl in `dirs`, with the directory that each came from.
+
+    A tool's rows of one project on one filesystem come from the latest directory that measured them. So every such
+    set of rows comes from one build of the tool."""
     key = lambda r: (r["fs"], r["project"], r["tool"])
     lines = lambda d: (d / "steps.jsonl").read_text().splitlines() if (d / "steps.jsonl").exists() else []
     latest = {}
@@ -109,8 +110,9 @@ def steps(dirs):
 
 
 def load(dirs):
-    """Each (fs, project, tool, step) with its times and the median of its work and disk, from steps.jsonl. A record
-    of hyperfine's runs, as of 1a, gives the time of each run in `times`."""
+    """Each (fs, project, tool, step) with its times and the median of its work and disk, from steps.jsonl.
+
+    A record of hyperfine's runs, as of 1a, gives the time of each run in `times`."""
     records = defaultdict(list)
     for r in steps(dirs):
         if r["ok"]:
@@ -134,8 +136,9 @@ def stddev(r):
 
 
 def reference(results, fs, project, step, tool=None):
-    """Plain cargo's time in the same scenario, where its new worktree or clone is a cold build, from the pass that
-    measured the tool's row where a tool is given."""
+    """Plain cargo's time in the same scenario, where its new worktree or clone is a cold build.
+
+    Where a tool is given, the time comes from the pass that measured the tool's row."""
     if (r := results.get((fs, project, tool, step))) is not None:
         results = passes[r["dir"]]
     for s in (step, "1a") if step in ("1b", "1c", "1d") else (step,):
@@ -216,8 +219,9 @@ def conc(results, fs, names):
 
 
 def progress(pairs, fs, names):
-    """trucker's rows of each project in each of `pairs`, a list of (directory, commit), beside plain cargo's: the time
-    and the disk added of 1b and each edit."""
+    """trucker's rows of every project in `pairs`, a list of (directory, commit), followed by plain cargo's row.
+
+    A row gives the time and the disk added of 1b and of each edit."""
     steps_ = ("1b", "2c", "2d", "2a", "2b")
     for project in names:
         rows = []
@@ -244,15 +248,19 @@ def progress(pairs, fs, names):
 
 
 def count(lines):
-    """The outcomes of the compiles among `lines` of the log of trucker's store, `<time> <crate> <milliseconds>
-    <outcome>`, without the lines of cargo's probes of rustc and of gc, which do not name a crate."""
+    """The outcomes of the compiles among `lines` of the log of trucker's store.
+
+    A line reads `<time> <crate> <milliseconds> <outcome>`. The lines of cargo's probes of rustc and of gc do not name
+    a crate, so they are left out."""
     fields = (line.split(maxsplit=3) for line in lines)
     return dict(Counter(f[3].strip() for f in fields if len(f) == 4 and f[1] != "-"))
 
 
 def outcome_records(dirs):
-    """trucker's outcomes for each project, step and run of bench/run, from the lines of its store's log that each
-    record of steps.jsonl names in `store_log` and `store_lines`, the first and last line, counted from 1."""
+    """trucker's outcomes for every project, step and run of bench/run.
+
+    They come from the lines of the log of trucker's store that a record of steps.jsonl names in `store_log` and
+    `store_lines`. `store_lines` gives the first and last line, counted from 1."""
     logs = {}
     records = []
     for d in dirs:
@@ -272,7 +280,7 @@ def outcome_records(dirs):
 
 
 def outcomes(dirs, names):
-    """trucker's outcomes in each run of each step."""
+    """trucker's outcomes in every run of each step."""
     rows = defaultdict(list)
     for r in outcome_records(dirs):
         rows[(r["project"], r["step"])].append(r["outcomes"])
@@ -294,8 +302,9 @@ def outcomes(dirs, names):
 
 
 def runs(dirs, fs, names, tool="trucker"):
-    """Each run of 1b to 2d of a tool apart, with its time, the disk that it added and the compiles that started from a
-    carried session."""
+    """Each run of 1b to 2d of a tool apart, with its time and the disk that it added.
+
+    A cell also counts the compiles that started from a carried session."""
     sessions = {(r["project"], r["step"], r["run"]): r["outcomes"].get("miss session", 0) for r in outcome_records(dirs)}
     steps_ = ("1b", "2c", "2d", "2a", "2b")
     for project in names:
@@ -321,8 +330,10 @@ def runs(dirs, fs, names, tool="trucker"):
 
 
 def sentinels(dirs):
-    """The records of bench/sentinel, from sentinels.jsonl: one row per sentinel with the times of trucker and plain
-    cargo, the reasons of trucker's passthroughs and the verdict, then each sentinel's builds."""
+    """The records of bench/sentinel, from sentinels.jsonl, as one row per sentinel and then the builds of every
+    sentinel.
+
+    A row gives the times of trucker and plain cargo, the reasons of trucker's passthroughs and the verdict."""
     records = defaultdict(list)
     order = []
     for d in dirs:
@@ -430,8 +441,12 @@ def growth(results, fs, names):
 
 
 def disk(results, fs, names, worktrees=4):
-    """Real allocated space, by df: what one worktree costs after its cold build, what each further worktree adds and
-    what `worktrees` of them use together, what each edit adds, and the total after all the runs of each scenario."""
+    """Real allocated space by df, for every tool and project.
+
+    - A row gives the cost of one worktree after its cold build, and the space that a further worktree adds.
+    - It gives the space that `worktrees` of them use together.
+    - It gives the space that an edit adds.
+    - It gives the total after all the runs of a scenario."""
     raw = defaultdict(list)
     for rec in steps(dirs):
         if rec["fs"] == fs and rec["ok"]:
@@ -477,8 +492,10 @@ def disk(results, fs, names, worktrees=4):
 
 
 def throughput(groups, fs, names):
-    """The records of bench/throughput, a table per project and count of worktrees: the mean time until the last build
-    ends, the spread of each worktree's time, and the median of the rest over the runs."""
+    """The records of bench/throughput, as a table per project and count of worktrees.
+
+    A table gives the mean time until the last build ends, the spread of each worktree's time, and the median of the
+    rest over the runs."""
     rows = defaultdict(list)
     for group in groups:
         # A later directory of a pass replaces the rows of the earlier.
@@ -522,8 +539,9 @@ def throughput(groups, fs, names):
 
 
 def throughput_readme(groups, fs, names, n=4):
-    """The README's table of bench/throughput: the mean time until the last of n worktrees is done, per project and
-    step, for plain cargo, a shared target and trucker."""
+    """The README's table of bench/throughput, per project and step, for plain cargo, a shared target and trucker.
+
+    A cell gives the mean time until the last of n worktrees is done."""
     rows = defaultdict(list)
     for group in groups:
         for d in group:
@@ -583,7 +601,7 @@ readme_scenarios = {
 
 
 def readme_value(results, fs, project, tool, step):
-    """The mean seconds of a tool's step, or for `disk` the bytes of four worktrees, as the README shows them."""
+    """The mean seconds of a tool's step, or for `disk` the bytes of four worktrees, which the README shows."""
     get = lambda t, s: results.get((fs, project, t, s))
     cold = get("none", "1a")
     if step == "disk":
@@ -598,8 +616,9 @@ def readme_value(results, fs, project, tool, step):
 
 
 def readme(results, fs):
-    """The README's benchmark tables, one per scenario with a row per project, then the ratios of its comparison
-    matrix. Plain cargo's column is in italics, and the lowest value of a row in bold."""
+    """The README's benchmark tables, one per scenario with a row per project, then the ratios of its comparison matrix.
+
+    Plain cargo's column is in italics, and the lowest value of a row in bold."""
     fmt = lambda step, v: "—" if v is None else (size(v) if step == "disk" else seconds(v))
     value = lambda p, t, s: readme_value(results, fs, p, t, s)
     for step, (title, sentence) in readme_scenarios.items():
@@ -611,9 +630,9 @@ def readme(results, fs):
         for p in matrix_projects:
             name = readme_projects[p]
             # Every value that shows the same as the lowest is bold, and a missing one never is.
-            shown = {t: fmt(step, value(p, t, step)) for t in tools_}
+            texts = {t: fmt(step, value(p, t, step)) for t in tools_}
             best = fmt(step, min((v for t in tools_ if (v := value(p, t, step)) is not None), default=None))
-            cells = [f"**{s}**" if s == best and s != "—" else f"*{s}*" if t == "none" else s for t, s in shown.items()]
+            cells = [f"**{s}**" if s == best and s != "—" else f"*{s}*" if t == "none" else s for t, s in texts.items()]
             print(f"| {name} | " + " | ".join(cells) + " |")
         print()
 
@@ -643,8 +662,9 @@ def readme(results, fs):
 
 
 def geomean(results, fs, steps=("1a", "1b", "2c")):
-    """Per scenario and tool, the geometric mean of the ratio to plain cargo across every project that both measured,
-    with the lowest and highest ratio, then each project's ratios.
+    """Per scenario and tool, the geometric mean of the ratio to plain cargo across every project that both measured.
+
+    The lowest and highest ratio follow it, then the ratios of each project.
 
     cargo-vendored is left out, because it is cargo again with another OpenSSL and would count cargo twice."""
     names = [p for p in dict.fromkeys(k[1] for k in results if k[0] == fs) if p != "cargo-vendored"]

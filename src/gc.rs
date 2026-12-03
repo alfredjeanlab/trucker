@@ -1,15 +1,15 @@
 //! The removal of the entries and slots that no build has used for a while, in the order of [`Item`], and of what they
 //! leave.
 //!
-//! A hit sets the mtime of the entry and of the `.reads` file of the key, and a compile that takes a slot sets the mtime
+//! A hit sets the mtime of the entry and of the `.reads` file of the key. A compile that takes a slot sets the mtime
 //! of its lock, so an mtime is the last use. An entry or a part of a slot is renamed out of reach before it is deleted,
 //! so a build that reads it then falls back as on a miss. Removal never follows a symlink.
 //!
 //! The cap bounds the bytes that the store takes on disk, as [`crate::usage`] measures them. A block that the store
 //! shares with a file outside it, as an entry shares with the target directory that it was stored from, does not
-//! count. A [`Piece`] that only the store holds counts once, and is freed with the last item that holds it.
+//! count. A [`Piece`] that lies only in the store counts once, and is freed with the last item that contains it.
 //!
-//! A remembered measure goes stale where a file outside the store stops sharing its blocks, so each run measures
+//! A remembered measure goes stale where a file outside the store stops sharing its blocks. So every run measures
 //! again the [`REFRESH`] share of the items that were measured longest ago.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,12 +41,12 @@ const MEMO_AGE: u64 = 4 * 3600;
 
 const GIB: u64 = 1 << 30;
 
-/// The share in percent of its filesystem that the store may take, which holds the working sets of several workspaces.
+/// The share in percent of its filesystem that the store may take, which fits the working sets of several workspaces.
 const CAP_PERCENT: u64 = 10;
 
 /// The smallest cap, so that a small disk does not evict a working set.
 ///
-/// It holds the working set of one large workspace across a change of its dependencies, with headroom. The stores on a
+/// It fits the working set of one large workspace across a change of its dependencies, with headroom. The stores on a
 /// benchmark machine took these sizes.
 /// - ripgrep took 0.4 to 0.7 GB.
 /// - cargo took 2.6 to 3.0 GB.
@@ -64,9 +64,9 @@ const FREE_PERCENT: u64 = 10;
 
 /// The age in seconds at which a staging directory or another leftover counts as left by a killed process.
 ///
-/// No compile holds a slot that long, so gc measures an older slot without its lock. Eviction does not wait for an
-/// age, because gc takes the lock of a slot before it removes it, and a hit on an entry that gc removes compiles as on
-/// a miss.
+/// A compile never locks a slot that long, so gc measures an older slot without its lock. Eviction does not wait for
+/// an age, because gc takes the lock of a slot before it removes it. A hit on an entry that gc removes compiles as on a
+/// miss.
 const ABANDONED_AGE: u64 = 3600;
 
 /// The age in seconds under which an entry that no build has hit is not removed before what builds used.
@@ -76,7 +76,7 @@ const UNHIT_AGE: u64 = 3600;
 
 /// The share in percent of the cap that a run keeps clear below the cap and above the floor of free space.
 ///
-/// A run that finds the store within that gap evicts down to its far side, so the next run that a miss starts is about
+/// A run that finds the store within that gap evicts down to its far side. So the next run that a miss starts is about
 /// that far away, rather than at the next entry stored. The gap is a share of the filesystem where that is smaller.
 const MARGIN_PERCENT: u64 = 10;
 
@@ -88,8 +88,8 @@ const ADDED_LIMIT: u64 = GIB;
 
 /// The file of the store that remembers the size of each entry and idle slot, and the last [`SWEEP`].
 ///
-/// An entry never changes once it is renamed into place, and a slot changes only under its lock, so a run measures only
-/// what is new or was used since the last one.
+/// An entry never changes once it is renamed into place, and a slot changes only under its lock. So a run measures
+/// only the items that are new or that a build used since the last run.
 const SIZES: &str = "gc.sizes";
 
 /// The name in [`SIZES`] of the time of the last [`SWEEP`] and of the bytes of the records of reads and candidates.
@@ -122,15 +122,16 @@ pub struct Collected {
     pub size: u64,
     /// The time before which a miss starts no other run, where the store stays over its bounds, or 0.
     ///
-    /// Only what a run may not remove keeps the store over its bounds, as a slot that a compile holds does.
+    /// Only what a run may not remove keeps the store over its bounds, as a slot that a compile locks does.
     pub next: u64,
 }
 
-/// Runs gc on `store` with the constants of this module, after any other run that holds the lock, and logs and
+/// Runs gc on `store` with the constants of this module, after any other run that owns the lock, and logs and
 /// describes it.
 ///
-/// Where `all`, it removes every entry and slot that no compile holds, and every memo and marker, whatever their age
-/// and the cap. It still leaves the staging of a running build alone, and the lock files and the log follow their age.
+/// Where `all`, it removes every entry and slot that a compile does not lock, and every memo and marker, whatever their
+/// age and the cap. It still leaves the staging of a running build alone, and the lock files and the log follow their
+/// age.
 pub fn run(store: &Path, all: bool, wait: bool) -> String {
     let lock = fs::create_dir_all(store).and_then(|()| fs::File::create(store.join("gc.lock")));
     let taken = lock.and_then(|lock| match lock.try_lock() {
@@ -248,11 +249,15 @@ fn space(path: &Path) -> (u64, u64) {
 #[cfg(windows)]
 use crate::windows::space;
 
-/// Starts `wrapper gc` detached, where the last run that a miss started in `store` is older than [`INTERVAL`] or
-/// the store gained more since it than the room that the last run recorded, or [`ADDED_LIMIT`] without one.
+/// Starts `wrapper gc` detached where a run is due in `store`, and returns whether it started one.
 ///
-/// A run that left the store short of its target holds off the next for [`INTERVAL`], because only what it may not
-/// remove, such as a slot that a compile holds, kept the store over its bounds. Returns whether it started one.
+/// A run is due in these cases.
+/// - The last run that a miss started is older than [`INTERVAL`].
+/// - The store gained more since that run than the room that it recorded.
+/// - The store gained more than [`ADDED_LIMIT`], where that run did not record a room.
+///
+/// A run that left the store short of its target delays the next for [`INTERVAL`]. The store stayed over its bounds
+/// only by what that run may not remove, such as a slot that a compile locks.
 pub fn trigger(store: &Path, wrapper: &Path) -> bool {
     // Misses that end at once would each read the stamp before any touched it, so one decides at a time, and the others
     // leave it to that one.
@@ -332,8 +337,8 @@ struct Item {
 /// `cap`.
 ///
 /// Near means within [`MARGIN_PERCENT`] of the cap. `space` gives the total size and the free space of the filesystem,
-/// and gc also removes the least recently used while less than [`FREE_PERCENT`] and that margin are free. A slot whose lock a compile holds stays, however old. The cleanups of what
-/// entries leave follow the same `cut`.
+/// and gc also removes the least recently used while less than [`FREE_PERCENT`] and that margin are free. A slot that
+/// a compile locks stays, however old. The cleanups of what entries leave follow the same `cut`.
 pub fn collect(
     store: &Path,
     cut: u64,
@@ -358,7 +363,7 @@ pub fn collect(
     };
     let fresh = |usage: usage::Usage| (usage.own, now, usage.shared);
     // What lies beside the items, which no run removes by the order of [`Item`].
-    let mut beside = Vec::new();
+    let mut loose = Vec::new();
     // What builds leave beside the items, such as records of reads, candidates and lock files, lies in directories of
     // tens of thousands of names, so it is swept and counted once per [`SWEEP`].
     let swept =
@@ -410,7 +415,7 @@ pub fn collect(
         if stale {
             remove(&path);
         } else {
-            beside.push(usage::measure(&path));
+            loose.push(usage::measure(&path));
         }
     }
     let memos = sweep(store, if all { now } else { now.saturating_sub(MEMO_AGE) }, all);
@@ -448,7 +453,7 @@ pub fn collect(
                 // Only gc dooms the parts of a slot, under the lock of gc.
                 Some((_, DOOMED)) => remove(&path),
                 _ if older(&path, abandoned) => remove(&path),
-                _ => beside.push(usage::measure(&path)),
+                _ => loose.push(usage::measure(&path)),
             }
         }
         for (number, (lock, newest)) in slots {
@@ -500,29 +505,29 @@ pub fn collect(
         {
             remove(&path);
         }
-        beside.push(usage::measure(&path));
+        loose.push(usage::measure(&path));
     }
     // The file of the sizes does not count, so that a run sees the size that the last one left.
     let files = children(store).into_iter().filter(|path| !path.ends_with(SIZES));
     let files = files.filter_map(|path| fs::symlink_metadata(path).ok());
     rest += files.filter(fs::Metadata::is_file).map(|file| allocated(&file)).sum::<u64>();
     items.sort_by_key(|item| (!item.spent, item.time));
-    rest += beside.iter().map(|usage| usage.own).sum::<u64>();
-    let beside = beside.iter().flat_map(|usage| usage.shared.iter().map(|piece| (now, piece)));
+    rest += loose.iter().map(|usage| usage.own).sum::<u64>();
+    let loose = loose.iter().flat_map(|usage| usage.shared.iter().map(|piece| (now, piece)));
     let pieces =
         items.iter().flat_map(|item| item.shared.iter().map(|piece| (item.measured, piece)));
-    // The holders in the store of each piece, as its newest measure counts them, where the store holds all of it. Such
+    // The owners in the store of each piece, as its newest measure counts them, where the store holds all of it. Such
     // a piece counts until the last of them goes.
-    let mut holders = HashMap::<Key, (u64, u64, Piece)>::new();
-    for (measured, piece) in pieces.chain(beside) {
-        let (held, newest, kept) = holders.entry(piece.key).or_insert((0, measured, *piece));
-        *held += 1;
+    let mut shares = HashMap::<Key, (u64, u64, Piece)>::new();
+    for (measured, piece) in pieces.chain(loose) {
+        let (owners, newest, latest) = shares.entry(piece.key).or_insert((0, measured, *piece));
+        *owners += 1;
         if measured > *newest {
-            (*newest, *kept) = (measured, *piece);
+            (*newest, *latest) = (measured, *piece);
         }
     }
-    holders.retain(|_, (held, _, piece)| piece.freed_by(*held));
-    let shared = holders.values().map(|(_, _, piece)| piece.bytes).sum::<u64>();
+    shares.retain(|_, (owners, _, piece)| piece.freed_by(*owners));
+    let shared = shares.values().map(|(_, _, piece)| piece.bytes).sum::<u64>();
     let size = rest + memos + records.1 + shared + items.iter().map(|item| item.bytes).sum::<u64>();
     let mut collected = Collected { entries: 0, slots: 0, freed: 0, size, next: 0 };
     let (total, mut free) = space();
@@ -538,9 +543,9 @@ pub fn collect(
             *if item.slot.is_some() { &mut collected.slots } else { &mut collected.entries } += 1;
             let mut freed = item.bytes;
             for piece in &item.shared {
-                if let Some((held, _, piece)) = holders.get_mut(&piece.key) {
-                    *held -= 1;
-                    if *held == 0 {
+                if let Some((owners, _, piece)) = shares.get_mut(&piece.key) {
+                    *owners -= 1;
+                    if *owners == 0 {
                         freed += piece.bytes;
                     }
                 }
@@ -608,10 +613,10 @@ fn trim(log: &Path, cut: u64) {
     let Ok(text) = fs::read_to_string(log) else { return };
     let time = |line: &str| line.split(' ').next().and_then(|time| time.parse::<u64>().ok());
     let lines = text.lines().filter(|line| time(line).is_some_and(|time| time > cut));
-    let kept = String::from_iter(lines.map(|line| format!("{line}\n")));
-    if kept.len() < text.len() {
+    let recent = String::from_iter(lines.map(|line| format!("{line}\n")));
+    if recent.len() < text.len() {
         let staging = log.with_extension("new");
-        let _ = fs::write(&staging, kept).and_then(|()| crate::store::rename(&staging, log));
+        let _ = fs::write(&staging, recent).and_then(|()| crate::store::rename(&staging, log));
     }
 }
 
@@ -653,8 +658,8 @@ fn evict(item: &Item) -> bool {
 
 /// Removes the memos of `store` that were written before `cut`, and returns the bytes of those that stay.
 ///
-/// Where `all`, each directory of memos is renamed out of reach and removed whole, without reading the metadata of
-/// each memo. A directory that a killed run doomed is removed first, because only gc dooms one, under its lock.
+/// Where `all`, every directory of memos is renamed out of reach and removed whole, without reading the metadata of
+/// a memo. A directory that a killed run doomed is removed first, because only gc dooms one, under its lock.
 fn sweep(store: &Path, cut: u64, all: bool) -> u64 {
     let mut bytes = 0;
     for name in ["rustc", "cc", "hashes", "notices"] {
@@ -677,9 +682,9 @@ fn sweep(store: &Path, cut: u64, all: bool) -> u64 {
     bytes
 }
 
-/// The files in the shards of `directory` that [`crate::store::shard`] names, and those beside the shards.
+/// The files in the shards of `directory` that [`crate::store::shard`] names, and those next to the shards.
 ///
-/// A file beside the shards is left by a store from before them, and nothing reads it, so it ages out. A shard is
+/// A store from before the shards left a file next to them, which is never read, so it ages out. A shard is
 /// listed only once the files of the one before it are handled, which keeps a removal within one directory at a time.
 fn files_in_shards(directory: &Path) -> impl Iterator<Item = usage::Child> {
     usage::scan(directory).into_iter().flat_map(|child| match child.directory {
@@ -690,7 +695,7 @@ fn files_in_shards(directory: &Path) -> impl Iterator<Item = usage::Child> {
 
 /// What [`SIZES`] remembers of an item, or of the records under [`RECORDS`].
 struct Known {
-    /// What the measure holds for, or the time of the last [`SWEEP`] for the records.
+    /// The state of the item that the measure is valid for, or the time of the last [`SWEEP`] for the records.
     stamp: String,
     bytes: u64,
     measured: u64,
@@ -785,7 +790,7 @@ fn children(directory: &Path) -> Vec<PathBuf> {
     )
 }
 
-/// The length of the files under `path`, which is what a new entry may take once nothing else shares its blocks.
+/// The length of the files under `path`, which a new entry may take on disk once nothing else shares its blocks.
 fn length(path: &Path) -> u64 {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => children(path).iter().map(|child| length(child)).sum(),

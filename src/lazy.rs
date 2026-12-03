@@ -1,7 +1,7 @@
 //! Candidates, each of which stands for the entry of an own crate by naming its outputs where its compile left them.
 //!
-//! A rebuild of an own crate records a candidate instead of storing its outputs, so an edit pays for neither the scan
-//! for baked paths nor the clones, and the store does not grow with it. The record holds the hash and mode of each
+//! A rebuild of an own crate records a candidate instead of storing its outputs. So an edit pays for neither the scan
+//! for baked paths nor the clones, and the store does not grow with it. The record contains the hash and mode of each
 //! output. A miss of the entry clones the outputs into staging, or copies them where the store cannot clone. It
 //! promotes the clones only where each has the recorded hash and mode and the scan for baked paths passes.
 //!
@@ -48,7 +48,7 @@ pub fn digests(paths: &[PathBuf], texts: &[&str]) -> Option<(Vec<String>, bool)>
 /// The hash of each of `paths` in order, and whether any of them contains the bytes of one of `texts`.
 ///
 /// Every core works from one read of each file, and the result is `None` where a file cannot be read. A mebibyte of a
-/// file is hashed as a BLAKE3 subtree and scanned while it is still in the cache, so the one large output of a crate
+/// file is hashed as a BLAKE3 subtree and scanned while it is still in the cache. So the one large output of a crate
 /// that links is hashed on every core too. Every file is open at once.
 pub fn scan(paths: &[PathBuf], texts: &[&str]) -> Option<(Vec<blake3::Hash>, bool)> {
     use blake3::hazmat::{
@@ -215,13 +215,13 @@ impl Candidate {
                         .zip(&self.outputs)
                         .all(|(hash, (.., recorded, _))| hash == recorded)
             });
-        let listed = |hashes: &Vec<String>| {
+        let manifest = |hashes: &Vec<String>| {
             let names = staged.iter().map(|path| path.file_name().unwrap_or_default());
             let lines = hashes.iter().zip(names);
             String::from_iter(lines.map(|(hash, name)| format!("{hash} {}\n", name.display())))
         };
         let verified = hashes.is_some_and(|(hashes, _)| {
-            files == Files::Clones || fs::write(staging.join(HASHES), listed(&hashes)).is_ok()
+            files == Files::Clones || fs::write(staging.join(HASHES), manifest(&hashes)).is_ok()
         }) && staged
             .iter()
             .zip(&self.outputs)
@@ -292,7 +292,7 @@ pub fn record(
 
 /// Promotes the candidate of `key` that stands for `entry`, and returns whether `entry` exists.
 ///
-/// The candidate is removed, whether it made the entry or failed.
+/// The candidate is removed, whether it became the entry or failed.
 pub fn promote(entries: &Path, key: &str, entry: &Path, files: Files) -> bool {
     let variant = entry.file_name().unwrap_or_default().to_string_lossy();
     let candidates = fs::read_dir(entries.join(format!("{key}.cand"))).into_iter().flatten();

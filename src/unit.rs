@@ -67,7 +67,7 @@ const ROOT_MARKERS: &[&str] = &["Cargo.toml", ".git", "CACHEDIR.TAG"];
 
 /// What a walk feeds for an entry that is neither a directory, a symlink nor a regular file, such as a FIFO or socket.
 ///
-/// Its name counts but nothing is read from it, because opening a FIFO blocks and what a reader gets comes from another
+/// Its name counts but nothing is read from it, because opening a FIFO blocks. What a reader gets comes from another
 /// process, which no hash of a file can cover.
 const SPECIAL: &[u8] = b"special";
 
@@ -215,7 +215,7 @@ pub struct Parts {
     /// Each `-l`, with the hash of the file that it resolves to, if any.
     pub links: Vec<(String, Option<blake3::Hash>)>,
     /// Each file or directory that an argument names through the placeholders, with the hash that the key took.
-    pub named: Vec<(String, [u8; 32])>,
+    pub argument_files: Vec<(String, [u8; 32])>,
 }
 
 /// CARGO_HOME with a trailing slash.
@@ -369,15 +369,15 @@ pub fn remembered_hash(path: &Path, memos: &Path) -> io::Result<blake3::Hash> {
 
 /// Whether `file` last changed over a second before `start`, in seconds since the epoch.
 ///
-/// A write in the same tick of a coarse clock leaves the identity of a file alone, so a memo is written only for a
-/// file whose times lie further back than any tick.
+/// A write in the same tick of a coarse clock leaves the identity of a file alone. So a memo is written only for a file
+/// whose times lie further back than any tick.
 #[cfg(unix)]
 fn settled(file: &fs::Metadata, start: i64) -> bool {
     use std::os::unix::fs::MetadataExt;
     file.ctime().max(file.mtime()).saturating_add(1) < start
 }
 
-/// Never holds, so that Windows remembers no hash, for the reason that [`identity_of`] gives.
+/// Always returns false, so that Windows remembers no hash, for the reason that [`identity_of`] gives.
 #[cfg(windows)]
 fn settled(_: &fs::Metadata, _: i64) -> bool {
     false
@@ -452,7 +452,7 @@ pub fn on_every_core<I: Sync, T: Send>(
 }
 
 /// An entry of a tree that [`hash_tree`] lists.
-enum Listed {
+enum TreeEntry {
     Directory,
     /// A symlink, with what [`link_target`] feeds for it.
     Link(Vec<u8>),
@@ -465,10 +465,10 @@ enum Listed {
 /// Feeds the hash of the names and contents of every entry under `root` to `field`.
 ///
 /// A UTF-8 file is hashed through the placeholders of `roots`, because a file such as a pkg-config file names the target
-/// directory, and a key covers that only through its placeholder. The hash is remembered in `memos` under the roots and
-/// the name and [`identity_of`] of every entry, where each file is [`settled`] and keeps its identity while it is
-/// hashed. The key of every dependent lists the tree through [`list_tree`]. A file is hashed on every core through
-/// [`tree_file_hash`], because a native library such as that of RocksDB takes a gigabyte.
+/// directory. A key covers that directory only through its placeholder. The hash is remembered in `memos` under the
+/// roots and the name and [`identity_of`] of every entry, where each file is [`settled`] and keeps its identity while
+/// it is hashed. The key of every dependent lists the tree through [`list_tree`]. A file is hashed on every core
+/// through [`tree_file_hash`], because a native library such as that of RocksDB takes a gigabyte.
 pub fn hash_tree(
     roots: &Roots,
     root: &Path,
@@ -476,20 +476,20 @@ pub fn hash_tree(
     field: &mut impl FnMut(&[u8]),
 ) -> io::Result<()> {
     let start = crate::now() as i64;
-    let listed = list_tree(roots, root)?;
+    let items = list_tree(roots, root)?;
     let feed = |hasher: &mut blake3::Hasher, bytes: &[u8]| {
         hasher.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
     };
     let mut listing = blake3::Hasher::new();
-    for (path, entry) in &listed {
+    for (path, entry) in &items {
         feed(&mut listing, path.as_os_str().as_encoded_bytes());
         match entry {
-            Listed::Directory => feed(&mut listing, b"directory"),
-            Listed::Link(target) => feed(&mut listing, &[b"link ", &target[..]].concat()),
-            Listed::File(file) => {
+            TreeEntry::Directory => feed(&mut listing, b"directory"),
+            TreeEntry::Link(target) => feed(&mut listing, &[b"link ", &target[..]].concat()),
+            TreeEntry::File(file) => {
                 feed(&mut listing, format!("file {}", identity_of(file)).as_bytes())
             }
-            Listed::Special => feed(&mut listing, SPECIAL),
+            TreeEntry::Special => feed(&mut listing, SPECIAL),
         }
     }
     let worktree = roots.worktree.as_deref().unwrap_or_default();
@@ -499,8 +499,8 @@ pub fn hash_tree(
         field(&bytes);
         return Ok(());
     }
-    let files = Vec::from_iter(listed.iter().filter_map(|(path, entry)| match entry {
-        Listed::File(file) => Some((root.join(path), file)),
+    let files = Vec::from_iter(items.iter().filter_map(|(path, entry)| match entry {
+        TreeEntry::File(file) => Some((root.join(path), file)),
         _ => None,
     }));
     // The metadata is read again after the hash, so that a write during the hash is seen.
@@ -510,16 +510,16 @@ pub fn hash_tree(
     };
     let hashes = on_every_core(&files, hash)?;
     let (mut hashed, mut tree) = (hashes.iter(), blake3::Hasher::new());
-    for (path, entry) in &listed {
+    for (path, entry) in &items {
         feed(&mut tree, path.as_os_str().as_encoded_bytes());
         match entry {
-            Listed::Directory => feed(&mut tree, b"directory"),
-            Listed::Link(target) => feed(&mut tree, &[b"link ", &target[..]].concat()),
-            Listed::File(_) => {
+            TreeEntry::Directory => feed(&mut tree, b"directory"),
+            TreeEntry::Link(target) => feed(&mut tree, &[b"link ", &target[..]].concat()),
+            TreeEntry::File(_) => {
                 let (hash, _) = hashed.next().ok_or(io::ErrorKind::InvalidData)?;
                 feed(&mut tree, &[b"file ", hash.as_bytes().as_slice()].concat());
             }
-            Listed::Special => feed(&mut tree, SPECIAL),
+            TreeEntry::Special => feed(&mut tree, SPECIAL),
         }
     }
     let tree = tree.finalize();
@@ -534,35 +534,35 @@ pub fn hash_tree(
 /// entries.
 ///
 /// Each level of directories is listed on every core, because the key of every dependent lists the tree, and that of
-/// libwebrtc holds tens of thousands of headers.
-fn list_tree(roots: &Roots, root: &Path) -> io::Result<Vec<(PathBuf, Listed)>> {
+/// libwebrtc contains tens of thousands of headers.
+fn list_tree(roots: &Roots, root: &Path) -> io::Result<Vec<(PathBuf, TreeEntry)>> {
     let list = |directory: &PathBuf| {
         let mut entries = Vec::new();
         for entry in fs::read_dir(root.join(directory))? {
             let entry = entry?;
             let kind = entry.file_type()?;
-            let listed = if kind.is_dir() {
-                Listed::Directory
+            let item = if kind.is_dir() {
+                TreeEntry::Directory
             } else if kind.is_symlink() {
-                Listed::Link(link_target(roots, &entry.path())?)
+                TreeEntry::Link(link_target(roots, &entry.path())?)
             } else if kind.is_file() {
-                Listed::File(entry.metadata()?)
+                TreeEntry::File(entry.metadata()?)
             } else {
-                Listed::Special
+                TreeEntry::Special
             };
-            entries.push((directory.join(entry.file_name()), listed));
+            entries.push((directory.join(entry.file_name()), item));
         }
         Ok(entries)
     };
-    let (mut listed, mut level) = (Vec::new(), vec![PathBuf::new()]);
+    let (mut tree, mut level) = (Vec::new(), vec![PathBuf::new()]);
     while !level.is_empty() {
         let entries = Vec::from_iter(on_every_core(&level, list)?.into_iter().flatten());
-        let directories = entries.iter().filter(|(_, entry)| matches!(entry, Listed::Directory));
+        let directories = entries.iter().filter(|(_, entry)| matches!(entry, TreeEntry::Directory));
         level = Vec::from_iter(directories.map(|(path, _)| path.clone()));
-        listed.extend(entries);
+        tree.extend(entries);
     }
-    listed.sort_by(|(a, _), (b, _)| a.cmp(b));
-    Ok(listed)
+    tree.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(tree)
 }
 
 /// What [`hash_tree`] feeds for each entry under `root`, by its path relative to `root`.
@@ -571,14 +571,16 @@ pub fn tree_entries(
     root: &Path,
     memos: &Path,
 ) -> io::Result<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
-    let listed = list_tree(roots, root)?;
-    let fed = on_every_core(&listed, |(path, entry)| match entry {
-        Listed::Directory => Ok(b"directory".to_vec()),
-        Listed::Link(target) => Ok([b"link ", &target[..]].concat()),
-        Listed::File(_) => Ok(tree_file_hash(roots, &root.join(path), memos)?.as_bytes().to_vec()),
-        Listed::Special => Ok(SPECIAL.to_vec()),
+    let items = list_tree(roots, root)?;
+    let fed = on_every_core(&items, |(path, entry)| match entry {
+        TreeEntry::Directory => Ok(b"directory".to_vec()),
+        TreeEntry::Link(target) => Ok([b"link ", &target[..]].concat()),
+        TreeEntry::File(_) => {
+            Ok(tree_file_hash(roots, &root.join(path), memos)?.as_bytes().to_vec())
+        }
+        TreeEntry::Special => Ok(SPECIAL.to_vec()),
     })?;
-    Ok(listed.into_iter().map(|(path, _)| path).zip(fed).collect())
+    Ok(items.into_iter().map(|(path, _)| path).zip(fed).collect())
 }
 
 /// What [`hash_tree`] feeds for the symlink at `link`.
@@ -684,7 +686,7 @@ fn memo(directory: &Path, identity: &str) -> PathBuf {
     crate::store::shard(directory, blake3::hash(identity.as_bytes()).to_hex().as_str())
 }
 
-/// The target directory that holds `out_dir` as the output directory of one unit in the layout of cargo.
+/// The target directory that contains `out_dir` as the output directory of one unit in the layout of cargo.
 ///
 /// Where cargo was given `--target`, a directory named after `triple` lies above the profile's. An output directory
 /// of another layout belongs to the nearest ancestor that cargo tagged, and cargo tags only a directory that it
@@ -693,8 +695,9 @@ pub fn target_directory<'a>(out_dir: &'a Path, triple: Option<&str>) -> Option<&
     let mut ancestors = out_dir.ancestors();
     if ancestors.nth(3).and_then(Path::file_name).is_some_and(|name| name == "build") {
         let above = ancestors.nth(1)?;
-        let named = triple.is_some_and(|triple| above.file_name() == Path::new(triple).file_stem());
-        return if named { above.parent() } else { Some(above) };
+        let in_triple =
+            triple.is_some_and(|triple| above.file_name() == Path::new(triple).file_stem());
+        return if in_triple { above.parent() } else { Some(above) };
     }
     out_dir.ancestors().find(|directory| directory.join("CACHEDIR.TAG").exists())
 }
@@ -702,7 +705,7 @@ pub fn target_directory<'a>(out_dir: &'a Path, triple: Option<&str>) -> Option<&
 /// An entry that [`Unit::package_hash`] takes.
 enum Walked {
     /// A directory of a `dir` walk, which counts by its name alone.
-    Named,
+    Directory,
     /// A regular file or symlink, with its metadata, which does not follow a symlink.
     File(fs::Metadata),
     /// An entry that is fed as [`SPECIAL`].
@@ -712,7 +715,7 @@ enum Walked {
 /// The lock files that cargo keeps in every profile directory of a target directory, and of a separate build directory.
 const PROFILE_LOCKS: &[&str] = &[".cargo-lock", ".cargo-build-lock"];
 
-/// Whether `entry` is a directory that holds an entry of [`PROFILE_LOCKS`], as a profile directory of cargo does.
+/// Whether `entry` is a directory that contains an entry of [`PROFILE_LOCKS`], as a profile directory of cargo does.
 ///
 /// Its parent is a target or build directory, whatever its name and even where cargo did not create it.
 fn is_profile(entry: &fs::DirEntry) -> bool {
@@ -867,9 +870,9 @@ impl Unit {
         libraries.filter(dynamic).collect()
     }
 
-    /// The names of `list`, which the key of this own crate names in place of a walk of its package, where it loads
-    /// proc macros and each is on `list`.
+    /// The names of `list`, which the key of this own crate names in place of a walk of its package.
     ///
+    /// They are returned only where the crate loads proc macros and every one of them is on `list`.
     /// A macro is on the list only where its dep-info names sources of crates.io alone, unlike a path or git dependency
     /// of the same name. As the key names the whole list, an entry is never found under another list.
     pub fn trust(&self, list: &[&str]) -> Option<String> {
@@ -905,7 +908,7 @@ impl Unit {
         })
     }
 
-    /// Whether this own crate loads a proc macro that may read what no file of its worktree holds.
+    /// Whether this own crate loads a proc macro that may read data that does not come from a file of its worktree.
     ///
     /// sqlx-macros queries the database of DATABASE_URL unless SQLX_OFFLINE is true, and reads its offline data from
     /// SQLX_OFFLINE_DIR wherever that lies.
@@ -935,7 +938,7 @@ impl Unit {
         packages
     }
 
-    /// Whether `path` is a target directory or holds an entry of [`ROOT_MARKERS`], as another worktree, package or
+    /// Whether `path` is a target directory or contains an entry of [`ROOT_MARKERS`], as another worktree, package or
     /// target directory does, which no walk enters.
     fn other_root(&self, path: &Path) -> bool {
         self.is_target(path)
@@ -955,15 +958,15 @@ impl Unit {
             || package.is_some_and(|package| package == path)
     }
 
-    /// The directories outside the walk of the package that hold a file of `declared`, each as a `dir` read.
+    /// The directories outside the walk of the package that contain a file of `declared`, each as a `dir` read.
     ///
     /// A proc macro that lists a directory, as `sqlx::migrate!` lists `migrations`, declares each file that it reads
-    /// but not the directory, so a file added there would change nothing else that selects the entry. A directory of
-    /// another package counts too, because a macro may list it alike. Left out are the directories that the `tree` of
-    /// the package walks, those under an entry of [`UNREAD`], and those that [`Unit::other_root`] names, such as the
-    /// workspace root, whose hidden files the `top` read covers. A file outside the worktree is a read of its own or
-    /// leaves the crate uncached already.
-    fn listed<'a>(&self, declared: impl Iterator<Item = &'a str>) -> Vec<String> {
+    /// but not the directory. So a file added there would not change anything else that selects the entry. A directory
+    /// of another package counts too, because a macro may list it alike. Left out are the directories that the `tree`
+    /// of the package walks and those under an entry of [`UNREAD`]. So are those that [`Unit::other_root`] names, such
+    /// as the workspace root, whose hidden files the `top` read covers. A file outside the worktree is a read of its
+    /// own or leaves the crate uncached already.
+    fn declared_directories<'a>(&self, declared: impl Iterator<Item = &'a str>) -> Vec<String> {
         let package = self.package.as_deref().map(lexical);
         let walked = |directory: &Path| {
             package.as_deref().is_some_and(|package| {
@@ -974,7 +977,7 @@ impl Unit {
                         .any(|ancestor| self.other_root(ancestor))
             })
         };
-        let mut listed = Vec::new();
+        let mut directories = Vec::new();
         for path in declared.filter(|path| path.starts_with(&format!("{WORKTREE}/"))) {
             let Some(directory) = Path::new(path).parent() else { continue };
             let local = PathBuf::from(self.roots.localized(&directory.to_string_lossy()));
@@ -982,10 +985,10 @@ impl Unit {
                 .components()
                 .any(|component| UNREAD.iter().any(|name| component.as_os_str() == *name));
             if !unread && !walked(&local) && !self.other_root(&local) {
-                listed.push(format!("dir {}", directory.display()));
+                directories.push(format!("dir {}", directory.display()));
             }
         }
-        listed
+        directories
     }
 
     /// The hash of the names and contents of the files under `root`, other than those of `declared`.
@@ -1034,7 +1037,7 @@ impl Unit {
                     continue;
                 }
                 if entry_kind.is_dir() && kind == "dir" {
-                    files.push((path, Walked::Named));
+                    files.push((path, Walked::Directory));
                 } else if entry_kind.is_dir() {
                     pending.push(path);
                 } else if entry_kind.is_file() || entry_kind.is_symlink() {
@@ -1052,7 +1055,7 @@ impl Unit {
         let mut listing = blake3::Hasher::new();
         for (path, entry) in &files {
             let identity = match entry {
-                Walked::Named => String::new(),
+                Walked::Directory => String::new(),
                 Walked::File(file) => identity_of(file),
                 Walked::Special => String::from_utf8_lossy(SPECIAL).into_owned(),
             };
@@ -1064,7 +1067,7 @@ impl Unit {
         let memo = recalled(memos, &listing).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
         let hash = |(path, entry): &(PathBuf, Walked)| {
             let contents = match entry {
-                Walked::Named => return io::Result::Ok((Vec::new(), None)),
+                Walked::Directory => return io::Result::Ok((Vec::new(), None)),
                 Walked::Special => return Ok((SPECIAL.to_vec(), None)),
                 Walked::File(file) if file.is_symlink() => {
                     fs::read_link(path)?.into_os_string().into_encoded_bytes()
@@ -1261,11 +1264,11 @@ impl Unit {
             links.push((link.clone(), library));
         }
         // The field is left out where no argument names a file, so that the key of such a compile stays as it was.
-        let paths = self.named_files();
+        let paths = self.argument_files();
         if !paths.is_empty() {
             field(b"named");
         }
-        let mut named = Vec::new();
+        let mut argument_files = Vec::new();
         for (path, directory) in &paths {
             let name = self.roots.normalized(&path.to_string_lossy());
             field(name.as_bytes());
@@ -1280,10 +1283,18 @@ impl Unit {
             } else {
                 fed(tree_file_hash(&self.roots, path, &memos)?.as_bytes());
             }
-            named.extend(digest.map(|digest| (name, digest)));
+            argument_files.extend(digest.map(|digest| (name, digest)));
         }
-        let parts =
-            Parts { compiler, arguments, variables, libraries, hashes, trees, links, named };
+        let parts = Parts {
+            compiler,
+            arguments,
+            variables,
+            libraries,
+            hashes,
+            trees,
+            links,
+            argument_files,
+        };
         Ok(Key { hex: hasher.finalize().to_hex().to_string(), parts })
     }
 
@@ -1293,14 +1304,14 @@ impl Unit {
     /// file as it reads, after `@`, after a flag of one letter, or after its first `=` or `:`. A response file adds its
     /// own words. A directory counts only after `-L` or `-F` and under the target directory, as the trees do. A path
     /// that names nothing, or a source of the registry or a git checkout, contributes nothing.
-    fn named_files(&self) -> Vec<(PathBuf, bool)> {
+    fn argument_files(&self) -> Vec<(PathBuf, bool)> {
         let resolved = |text: &str| (!text.is_empty()).then(|| lexical(&self.directory.join(text)));
-        let kept = |path: &PathBuf| !is_third_party(path, &self.roots.cargo_home);
-        let mut named = Vec::from_iter(
+        let own = |path: &PathBuf| !is_third_party(path, &self.roots.cargo_home);
+        let mut files = Vec::from_iter(
             self.undeclared
                 .iter()
                 .filter_map(|value| resolved(value))
-                .filter(|path| path.is_file() && kept(path))
+                .filter(|path| path.is_file() && own(path))
                 .map(|path| (path, false)),
         );
         let (mut pending, mut read) = (self.link_args.clone(), std::collections::HashSet::new());
@@ -1318,18 +1329,18 @@ impl Unit {
                 let search = word.get(..2).filter(|flag| ["-L", "-F"].contains(flag)).and(flag);
                 let search = search.or(["-L", "-F"].contains(&previous).then_some(word));
                 let directory = search.and_then(resolved).filter(|path| {
-                    path.is_dir() && path.starts_with(&self.roots.target) && kept(path)
+                    path.is_dir() && path.starts_with(&self.roots.target) && own(path)
                 });
-                named.extend(directory.map(|path| (path, true)));
+                files.extend(directory.map(|path| (path, true)));
                 for candidate in [Some(word), flag, after('='), after(':')].into_iter().flatten() {
-                    let path = resolved(candidate).filter(|path| path.is_file() && kept(path));
-                    named.extend(path.map(|path| (path, false)));
+                    let path = resolved(candidate).filter(|path| path.is_file() && own(path));
+                    files.extend(path.map(|path| (path, false)));
                 }
                 let response = word.strip_prefix('@').and_then(resolved);
-                if let Some(path) = response
-                    .filter(|path| path.is_file() && kept(path) && read.insert(path.clone()))
+                if let Some(path) =
+                    response.filter(|path| path.is_file() && own(path) && read.insert(path.clone()))
                 {
-                    named.push((path.clone(), false));
+                    files.push((path.clone(), false));
                     let text = fs::read_to_string(&path).unwrap_or_default();
                     let unquoted =
                         text.split_whitespace().map(|word| word.trim_matches(['"', '\'']));
@@ -1338,9 +1349,9 @@ impl Unit {
                 previous = word;
             }
         }
-        named.sort();
-        named.dedup();
-        named
+        files.sort();
+        files.dedup();
+        files
     }
 
     /// The file that the `-l` value `link` names, in the first native search directory that has one.
@@ -1355,7 +1366,7 @@ impl Unit {
             _ if kind.contains("+verbatim") => vec![name.to_string()],
             _ if kind.starts_with("static") => vec![format!("{name}.lib"), format!("lib{name}.a")],
             _ => ["{}.lib", "{}.dll.lib", "lib{}.dll.a", "{}.dll.a", "lib{}.a"]
-                .map(|spelling| spelling.replace("{}", name))
+                .map(|pattern| pattern.replace("{}", name))
                 .to_vec(),
         };
         #[cfg(unix)]
@@ -1426,7 +1437,7 @@ impl Unit {
                 reads.push(format!("{kind} {path}"));
             }
             let declared = reads.iter().filter_map(|read| read.strip_prefix("file "));
-            reads.extend(self.listed(declared));
+            reads.extend(self.declared_directories(declared));
         }
         reads.sort();
         reads.dedup();
@@ -1437,7 +1448,7 @@ impl Unit {
     ///
     /// A compile that finds every one of them unchanged reads nothing else, because what it reads next follows from
     /// what it has read. `started` is the start of the compile that `reads` come from, where they are to be stored.
-    /// `memos` holds the hashes that the store remembers.
+    /// `memos` contains the hashes that the store remembers.
     ///
     /// Fails, so that the compile is neither looked up nor stored, where:
     /// - an own crate read no source of its worktree;

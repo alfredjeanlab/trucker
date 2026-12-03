@@ -1,4 +1,4 @@
-//! The entries of the store, which are directories that hold the outputs of one invocation.
+//! The entries of the store, which are directories that contain the outputs of one invocation.
 //!
 //! Outputs are cloned in and out without copying data, or linked in and copied out where the filesystem cannot clone.
 //! An entry is written in a directory of its own and renamed into place, so a reader finds it whole or missing.
@@ -15,15 +15,15 @@ use std::{fs, io, thread};
 
 use crate::unit::{Roots, Unit, file_hash};
 
-/// The file of an entry that holds the stderr of rustc.
+/// The file of an entry that contains the stderr of rustc.
 ///
 /// An output cannot have this name.
 pub const STDERR: &str = ".stderr";
 
-/// The file of an entry that holds the record of its compile and that [`restore`] skips.
+/// The file of an entry that contains the record of its compile and that [`restore`] skips.
 pub const RECORD: &str = ".record";
 
-/// The file of an entry that holds the hash of each linked output.
+/// The file of an entry that contains the hash of each linked output.
 ///
 /// [`restore`] checks every copy against it.
 pub const HASHES: &str = ".hashes";
@@ -180,11 +180,11 @@ impl Files {
         }
     }
 
-    /// Writes the tree of `from` into `to` through [`Files::duplicate`], so a file of `to` is a snapshot that a write
-    /// in place to the other tree never reaches.
+    /// Writes the tree of `from` into `to` through [`Files::duplicate`], as snapshots that a write in place to `from`
+    /// never reaches.
     ///
-    /// The files are duplicated on every core, because a session holds an object for each codegen unit, and the first
-    /// compile of a crate in a worktree waits for its session.
+    /// A session contains an object for each codegen unit, and the first compile of a crate in a worktree waits for its
+    /// session. So the files are duplicated on every core.
     #[cfg(unix)]
     pub fn duplicate_tree(self, from: &Path, to: &Path) -> io::Result<()> {
         fs::create_dir_all(to)?;
@@ -324,7 +324,7 @@ pub fn any_contains(paths: &[impl AsRef<Path> + Sync], texts: &[&str]) -> bool {
     any_file(paths, |bytes| scan.contains(bytes))
 }
 
-/// Whether `contains` holds for the bytes of any file of `paths`, or one cannot be read, on every core.
+/// Whether `contains` is true for the bytes of any file of `paths`, or one cannot be read, on every core.
 fn any_file(paths: &[impl AsRef<Path> + Sync], contains: impl Fn(&[u8]) -> bool + Sync) -> bool {
     let (next, found) = (AtomicUsize::new(0), AtomicBool::new(false));
     let worker = || {
@@ -352,8 +352,7 @@ fn any_file(paths: &[impl AsRef<Path> + Sync], contains: impl Fn(&[u8]) -> bool 
     found.into_inner()
 }
 
-/// A map of the file at `path`, or `None` where it is too small for a map to be cheaper than a read, or cannot be
-/// mapped.
+/// A map of the file at `path`, or `None` where it cannot be mapped, or where it is so small that a read is cheaper.
 pub fn map(path: &Path) -> Option<memmap2::Mmap> {
     map_file(&crate::unit::open_regular(path).ok()?)
 }
@@ -422,24 +421,23 @@ pub fn reads_of(entries: &Path, key: &str) -> std::path::PathBuf {
 
 /// The path of `name` in `directory`, inside the shard that its first two characters name.
 ///
-/// A store holds millions of memos and locks, which some filesystems list or search slowly in one directory. Their
+/// A store contains millions of memos and locks, which some filesystems list or search slowly in one directory. Their
 /// names are hashes, which spread evenly over the 256 shards of two hexadecimal digits.
 pub fn shard(directory: &Path, name: &str) -> PathBuf {
     let split = name.char_indices().nth(2).map_or(name.len(), |(at, _)| at);
     directory.join(&name[..split]).join(&name[split..])
 }
 
-/// An exclusive lock on `inputs`, a key or the name of an entry, that a process in `store` takes so that others wait
-/// while it compiles them.
+/// An exclusive lock that a process in `store` takes on `inputs`, so that others wait while it compiles them.
 ///
-/// The lock is polled, because a blocking call cannot time out, and the kernel releases it when its process dies.
-/// After a minute the wait is said once on stderr. It is `None` where the lock file cannot be opened, or after
-/// [`PATIENCE`].
+/// `inputs` is a key or the name of an entry. The lock is polled, because a blocking call cannot time out, and the
+/// kernel releases it when its process dies. After a minute the wait is said once on stderr. It is `None` where the
+/// lock file cannot be opened, or after [`PATIENCE`].
 pub fn lock(store: &Path, inputs: &str, name: &str) -> Option<fs::File> {
     let path = shard(&store.join("locks"), inputs);
     fs::create_dir_all(path.parent()?).ok()?;
     let file = fs::File::create(path).ok()?;
-    let (started, mut said) = (Instant::now(), false);
+    let (started, mut warned) = (Instant::now(), false);
     loop {
         match file.try_lock() {
             Ok(()) => return Some(file),
@@ -449,9 +447,9 @@ pub fn lock(store: &Path, inputs: &str, name: &str) -> Option<fs::File> {
         if started.elapsed() >= PATIENCE {
             return None;
         }
-        if !said && started.elapsed() >= Duration::from_secs(60) {
+        if !warned && started.elapsed() >= Duration::from_secs(60) {
             eprintln!("trucker waits for another build to compile {name}");
-            said = true;
+            warned = true;
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -483,10 +481,10 @@ pub fn touch(entries: &Path, key: &str, entry: &Path) {
 }
 
 /// Remembers for `output`, just restored from `stored` in `entry`, the hash of `stored`, which is `expected` where the
-/// entry holds linked files.
+/// entry contains linked files.
 ///
-/// The output is remembered although its times are new, because it is whole once renamed into place, and nothing writes
-/// it in place afterwards, as rustc replaces an output that trucker removed. Windows remembers no hash.
+/// The output is remembered although its times are new, because it is whole once renamed into place. Afterwards it is
+/// never written in place, as rustc replaces an output that trucker removed. Windows remembers no hash.
 #[cfg(unix)]
 fn remember_restored(entry: &Path, stored: &Path, output: &Path, expected: Option<&str>) {
     let Some(memos) = entry.parent().and_then(Path::parent).map(|store| store.join("hashes"))
@@ -499,8 +497,8 @@ fn remember_restored(entry: &Path, stored: &Path, output: &Path, expected: Optio
             .ok()
             .and_then(|hashes| hashes.first().copied()),
     };
-    if let (Some(hash), Ok(made)) = (hash, crate::unit::identity(output)) {
-        let _ = crate::unit::remember(&memos, &made, hash.as_bytes());
+    if let (Some(hash), Ok(identity)) = (hash, crate::unit::identity(output)) {
+        let _ = crate::unit::remember(&memos, &identity, hash.as_bytes());
     }
 }
 
@@ -508,7 +506,7 @@ fn remember_restored(entry: &Path, stored: &Path, output: &Path, expected: Optio
 /// parses.
 ///
 /// A file goes through [`Files::restore_file`] under a temporary name, and is renamed into place once it is whole. An
-/// entry with [`HASHES`] holds linked files, so every file is copied and verified whatever the marker of the store
+/// entry with [`HASHES`] contains linked files, so every file is copied and verified whatever the marker of the store
 /// says. A file that fails is removed from the output directory, the entry is evicted, and the restore fails as
 /// `evicted`.
 ///
@@ -541,11 +539,11 @@ pub fn restore(
         let expected = hashes.as_ref().map(|hashes| {
             hashes.lines().find_map(|line| line.strip_suffix(&suffix)).unwrap_or_default()
         });
-        let kept = file_hash(&output).is_ok_and(|kept| match expected {
-            Some(expected) => kept.to_hex().as_str() == expected,
-            None => file_hash(&stored).is_ok_and(|hash| hash == kept),
+        let intact = file_hash(&output).is_ok_and(|current| match expected {
+            Some(expected) => current.to_hex().as_str() == expected,
+            None => file_hash(&stored).is_ok_and(|hash| hash == current),
         });
-        if kept {
+        if intact {
             continue;
         }
         let _ = fs::remove_file(&output);

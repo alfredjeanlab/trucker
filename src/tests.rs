@@ -134,14 +134,14 @@ impl Fixture {
         let real = out_dir.with_file_name("build_script_build.real");
         executable(&real, &format!("#!/bin/sh\necho ran >> \"$OUT_DIR/../runs\"\n{body}\n"));
         let tmp = self.root.join(name).join("tmp").display().to_string();
-        let given = [
+        let base = [
             ("OUT_DIR", out_dir.display().to_string()),
             ("RUSTC", self.rustc.clone()),
             ("TMPDIR", tmp),
         ];
         let added = variables.iter().map(|(name, value)| (*name, value.to_string()));
         let environment =
-            given.into_iter().chain(added).map(|(name, value)| (name.to_string(), value));
+            base.into_iter().chain(added).map(|(name, value)| (name.to_string(), value));
         (
             Run::model(&real, directory, environment.collect(), self.cargo_home.clone()).unwrap(),
             out_dir,
@@ -1226,11 +1226,11 @@ fn lock_of_a_killed_process_does_not_delay_the_compile() {
     let fixture = fixture("killed", "");
     let (store, target) = (fixture.root.join("store"), fixture.worktree("only", "metadata"));
     let key = fixture.key(&fixture.args(&target));
-    let holder = store::lock(&store, &key, "foo").unwrap();
-    let mut holder = Command::new("sleep").arg("60").stdin(holder).spawn().unwrap();
+    let lock_file = store::lock(&store, &key, "foo").unwrap();
+    let mut child = Command::new("sleep").arg("60").stdin(lock_file).spawn().unwrap();
     let file = fs::File::open(store::shard(&store.join("locks"), &key)).unwrap();
     assert!(file.try_lock().is_err(), "the child process shares the lock");
-    holder.kill().and_then(|()| holder.wait()).unwrap();
+    child.kill().and_then(|()| child.wait()).unwrap();
     let started = Instant::now();
     let outcome = fixture.build(&fixture.args(&target), &store, None);
     assert_eq!(outcome, Ok(("miss".to_string(), 0)));
@@ -1299,8 +1299,8 @@ fn gc_removes_what_no_build_used_for_three_days_and_keeps_a_hit_entry() {
         age(&lock(name), if name == "fresh" { 60 } else { 4 * 86400 });
     }
     let flat = stored(&store, "locks/flat", 0, 4 * 86400);
-    let held = fs::File::open(lock("held")).unwrap();
-    locked(&held);
+    let lock_file = fs::File::open(lock("held")).unwrap();
+    locked(&lock_file);
     fs::write(fixture.root.join("build_script_build"), "real").unwrap();
     script::install(&fixture.root.join("build_script_build"), &store, Files::Clones).unwrap();
     fs::write(store.join("stand-in/other"), "an older wrapper").unwrap();
@@ -1309,10 +1309,10 @@ fn gc_removes_what_no_build_used_for_three_days_and_keeps_a_hit_entry() {
 
     let collected = gc::collect(&store, crate::now() - 3 * 86400, u64::MAX, false, || (100, 100));
     assert_eq!(collected.entries, 1);
-    let mut kept =
+    let mut remaining =
         Vec::from_iter(fs::read_dir(&entries).unwrap().map(|entry| entry.unwrap().file_name()));
-    kept.sort();
-    assert_eq!(kept, [hit.file_name().unwrap(), "unused.456".as_ref(), "used.reads".as_ref()]);
+    remaining.sort();
+    assert_eq!(remaining, [hit.file_name().unwrap(), "unused.456".as_ref(), "used.reads".as_ref()]);
     assert!(fixture.root.join("rustc").is_file(), "removal must not follow a symlink");
     assert_eq!(fs::read_dir(store.join("stand-in")).unwrap().count(), 1);
     let locks = ["old", "held", "fresh"].map(|name| lock(name).exists());
@@ -1343,8 +1343,8 @@ fn gc_removes_the_fixed_out_dirs_and_markers_that_no_script_used_for_three_days(
         fs::write(pool.join(format!("{number}.lock")), "").unwrap();
         age(&pool.join(format!("{number}.lock")), if number == "2" { 60 } else { 4 * 86400 });
     }
-    let held = fs::File::open(pool.join("1.lock")).unwrap();
-    locked(&held);
+    let lock_file = fs::File::open(pool.join("1.lock")).unwrap();
+    locked(&lock_file);
     for (name, old) in [("old.fixed", true), ("old.never", true), ("new.never", false)]
         .into_iter()
         .chain([("old.fixed-package", true), ("new.fixed-package", false)])
@@ -1364,14 +1364,14 @@ fn gc_removes_the_fixed_out_dirs_and_markers_that_no_script_used_for_three_days(
         names
     };
     assert_eq!(names(&pool), ["1", "1.lock", "1.target", "2.lock", "2.target"]);
-    let kept = ["-.new.linked.baked", "key", "new.fixed-package", "new.never"];
-    assert_eq!(names(&store.join("out")), kept);
+    let remaining = ["-.new.linked.baked", "key", "new.fixed-package", "new.never"];
+    assert_eq!(names(&store.join("out")), remaining);
     assert!(fixture.root.join("rustc").is_file(), "removal must not follow a symlink");
-    drop(held);
+    drop(lock_file);
     fs::remove_dir_all(&pool).unwrap();
     gc::collect(&store, crate::now() - 3 * 86400, u64::MAX, false, || (100, 100));
-    let kept = ["-.new.linked.baked", "new.fixed-package", "new.never"];
-    assert_eq!(names(&store.join("out")), kept, "an empty pool is removed");
+    let remaining = ["-.new.linked.baked", "new.fixed-package", "new.never"];
+    assert_eq!(names(&store.join("out")), remaining, "an empty pool is removed");
 }
 
 #[test]
@@ -1453,10 +1453,7 @@ fn size_variable_replaces_the_cap_unless_it_is_not_a_size() {
     }
 }
 
-/// Whether [`gc::trigger`] starts a run in `store` within 10 s.
-///
-/// A child that another test forks shares the lock of the trigger until it runs exec, so a trigger may find it held.
-/// Takes the lock of `file`, waiting while a child that another test forked still holds it.
+/// Takes the lock of `file`, waiting while a child that another test forked still has it.
 ///
 /// A forked child keeps a copy of each open file until it execs, and with it any lock on that file.
 fn locked(file: &fs::File) {
@@ -1467,6 +1464,9 @@ fn locked(file: &fs::File) {
     }
 }
 
+/// Whether [`gc::trigger`] starts a run in `store` within 10 s.
+///
+/// A child that another test forks shares the lock of the trigger until it runs exec, so a trigger may find it locked.
 fn triggered(store: &Path) -> bool {
     let waited = Instant::now();
     while waited.elapsed() < Duration::from_secs(10) {
@@ -1537,8 +1537,7 @@ fn trigger_starts_at_most_one_gc_an_hour_and_none_while_one_runs() {
     assert!(report.starts_with("removed 0 entries and 0 slots"), "{report}");
 }
 
-/// Writes `bytes` zeros to `path` under `store`, in new directories where needed, and ages it by `seconds`.
-/// The memos in the shards of `directory`, each of which holds no other directory.
+/// The memos in the shards of `directory`, each of which contains only files.
 fn memos_in(directory: &Path) -> Vec<PathBuf> {
     let shards = fs::read_dir(directory).unwrap().map(|shard| shard.unwrap().path());
     let shards = Vec::from_iter(shards.inspect(|shard| assert!(shard.is_dir(), "{shard:?}")));
@@ -1546,6 +1545,7 @@ fn memos_in(directory: &Path) -> Vec<PathBuf> {
     Vec::from_iter(memos.map(|memo| memo.unwrap().path()))
 }
 
+/// Writes `bytes` zeros to `path` under `store`, in new directories where needed, and ages it by `seconds`.
 fn stored(store: &Path, path: &str, bytes: usize, seconds: u64) -> PathBuf {
     let path = store.join(path);
     fs::create_dir_all(path.parent().unwrap())
@@ -1570,8 +1570,8 @@ fn gc_over_its_cap_removes_recent_entries_and_idle_slots_least_recently_used_fir
         stored(&store, &format!("slots/foo/{number}.slot/lib"), 4096, 0);
         stored(&store, &format!("slots/foo/{number}.lock"), 0, minutes * 60);
     }
-    let held = fs::File::open(pool.join("1.lock")).unwrap();
-    locked(&held);
+    let lock_file = fs::File::open(pool.join("1.lock")).unwrap();
+    locked(&lock_file);
 
     let size = gc::collect(&store, 0, u64::MAX, false, || (100_000, 100_000)).size;
     // A cap whose target, a tenth below it, needs two items gone.
@@ -1626,8 +1626,8 @@ fn gc_counts_slots_under_the_cap_and_removes_the_least_recently_used_of_entries_
     // What a killed run of gc doomed goes at once, whatever its age.
     stored(&store, "entries/doomed.gc/lib", 1000, 0);
     stored(&store, "slots/foo/3.session.gc/query", 1000, 0);
-    let held = fs::File::open(pool.join("2.lock")).unwrap();
-    locked(&held);
+    let lock_file = fs::File::open(pool.join("2.lock")).unwrap();
+    locked(&lock_file);
 
     let size = gc::collect(&store, 0, u64::MAX, false, || (10_000, 10_000)).size;
     assert!(!store.join("entries/doomed.gc").exists() && !pool.join("3.session.gc").exists());
@@ -1644,7 +1644,7 @@ fn gc_counts_slots_under_the_cap_and_removes_the_least_recently_used_of_entries_
     assert_eq!(collected.size, size - 20480 - 8192, "the linked library counts nothing");
     assert!(pool.join("2.slot").exists() && !pool.join("1.slot").exists() && library.exists());
     assert!(!pool.join("3.slot").exists(), "a slot used in the last minute goes too");
-    drop(held);
+    drop(lock_file);
     let collected = gc::collect(&store, 0, 0, false, || (10_000, 10_000));
     assert_eq!(collected.slots, 1);
     assert!(!pool.join("2.slot").exists());
@@ -1680,11 +1680,11 @@ fn gc_counts_a_clone_that_a_worktree_holds_as_nothing_and_one_that_only_slots_ho
     });
     fs::write(store.join("gc.sizes"), String::from_iter(aged)).unwrap();
     // On XFS and btrfs the two clones in slots counted once from the start, as FIEMAP does not count holders.
-    let counted = if cfg!(target_os = "macos") { 8192 } else { 0 };
-    assert_eq!(collect(u64::MAX).size, size + counted, "the newest measure counts the clones");
-    let held = ["bar", "baz"]
+    let clone_bytes = if cfg!(target_os = "macos") { 8192 } else { 0 };
+    assert_eq!(collect(u64::MAX).size, size + clone_bytes, "the newest measure counts the clones");
+    let locks = ["bar", "baz"]
         .map(|pool| fs::File::open(store.join(format!("slots/{pool}/0.lock"))).unwrap());
-    held.iter().for_each(locked);
+    locks.iter().for_each(locked);
     let collected = collect(0);
     assert_eq!((collected.slots, collected.freed), (1, 0), "another slot still holds the clone");
 }
@@ -1755,8 +1755,8 @@ fn gc_of_all_removes_what_was_used_just_now_but_keeps_held_slots_staging_and_loc
         stored(&store, &format!("slots/foo/{number}.slot/lib"), 1000, 0);
         stored(&store, &format!("slots/foo/{number}.lock"), 0, 0);
     }
-    let held = fs::File::open(pool.join("1.lock")).unwrap();
-    locked(&held);
+    let lock_file = fs::File::open(pool.join("1.lock")).unwrap();
+    locked(&lock_file);
 
     let collected = gc::collect(&store, 0, u64::MAX, true, || (10_000, 10_000));
     assert_eq!((collected.entries, collected.slots, collected.next), (1, 1, 0));
@@ -1764,8 +1764,8 @@ fn gc_of_all_removes_what_was_used_just_now_but_keeps_held_slots_staging_and_loc
     for gone in gone.into_iter().chain(["out/key.never", "slots/foo/0.slot"]) {
         assert!(!store.join(gone).exists(), "{gone}");
     }
-    for kept in ["entries/staged.123", "locks/inputs", "slots/foo/1.slot"] {
-        assert!(store.join(kept).exists(), "{kept}");
+    for path in ["entries/staged.123", "locks/inputs", "slots/foo/1.slot"] {
+        assert!(store.join(path).exists(), "{path}");
     }
 }
 
@@ -1776,14 +1776,14 @@ fn gc_measures_only_the_entries_and_slots_that_changed_since_its_last_run() {
     let entry = stored(&store, "entries/entry/lib", 4096, 0);
     let idle = stored(&store, "slots/foo/0.slot/lib", 4096, 0);
     let busy = stored(&store, "slots/foo/1.slot/lib", 4096, 0);
-    let held = stored(&store, "slots/foo/2.slot/lib", 4096, 0);
+    let locked_slot = stored(&store, "slots/foo/2.slot/lib", 4096, 0);
     let lock = stored(&store, "slots/foo/0.lock", 0, 7200);
     let busy_lock = stored(&store, "slots/foo/1.lock", 0, 60);
-    let held_lock = fs::File::create(stored(&store, "slots/foo/2.lock", 0, 60)).unwrap();
-    locked(&held_lock);
+    let slot_lock = fs::File::create(stored(&store, "slots/foo/2.lock", 0, 60)).unwrap();
+    locked(&slot_lock);
     let size = || gc::collect(&store, 0, u64::MAX, false, || (100, 100)).size;
     let first = size();
-    for path in [&entry, &idle, &busy, &held] {
+    for path in [&entry, &idle, &busy, &locked_slot] {
         fs::write(path, [0; 8192]).unwrap();
     }
     assert_eq!(size(), first + 4096, "only a slot that a compile holds is measured again");
@@ -1812,15 +1812,15 @@ fn gc_sweeps_the_memos_on_every_run_and_the_records_of_reads_once_a_day() {
     let fixture = fixture("gc-memos", "");
     let store = fixture.root.join("store");
     let collect = || gc::collect(&store, crate::now() - 3 * 86400, u64::MAX, false, || (100, 100));
-    let kept = stored(&store, "hashes/ab/kept", 32, 3 * 3600);
+    let recent = stored(&store, "hashes/ab/kept", 32, 3 * 3600);
     let reads = stored(&store, "entries/key.reads", 32, 4 * 86400);
     let size = collect().size;
-    assert!(kept.exists() && !reads.exists());
+    assert!(recent.exists() && !reads.exists());
     let old = stored(&store, "hashes/ab/old", 32, 5 * 3600);
     let flat = stored(&store, "hashes/flat", 32, 5 * 3600);
     let reads = stored(&store, "entries/key.reads", 32, 4 * 86400);
     assert_eq!(collect().size, size);
-    assert!(!old.exists() && !flat.exists() && kept.exists(), "a memo goes at four hours");
+    assert!(!old.exists() && !flat.exists() && recent.exists(), "a memo goes at four hours");
     assert!(reads.exists(), "a sweep of the records of reads waits for a day");
     let sizes = fs::read_to_string(store.join("gc.sizes")).unwrap();
     let (records, items) = sizes.split_once('\n').unwrap();
@@ -2070,8 +2070,8 @@ fn own_compile(
     (outcome, target.join("debug/build/foo/abc/out"))
 }
 
-/// A fixture whose stand-in, in a worktree that holds a file `gate`, waits up to five seconds for `gate.open` after it
-/// writes `runs`.
+/// A fixture whose stand-in, in a worktree that contains a file `gate`, waits up to five seconds for `gate.open` after
+/// it writes `runs`.
 fn gated(name: &str) -> Fixture {
     let fixture = own(name);
     let script = fs::read_to_string(&fixture.rustc).unwrap();
@@ -2150,8 +2150,9 @@ fn own_crate_is_shared_by_worktrees_until_a_source_changes() {
 }
 
 // cargo-llvm-cov matches the coverage map against absolute paths, so a remapped own crate kept its tests/ files.
-/// Compiles `foo` of the package `package` from the root of the worktree `name`, which is its workspace, with the proc
-/// macro `library` among its dependencies and `files` written in the worktree, and returns its outcome and output.
+/// Compiles `foo` of the package `package` from the root of the worktree `name`, and returns its outcome and output.
+///
+/// The worktree is the workspace, `files` are written in it, and the proc macro `library` is among the dependencies.
 fn macro_build(
     fixture: &Fixture,
     name: &str,
@@ -2295,8 +2296,9 @@ fn socket(directory: &Path, name: &str) {
     assert_eq!(status, 0, "the child bound no socket");
 }
 
-/// The outcomes of [`macro_build`] for each of `names`, where each worktree first runs `prepare` on its root, or a
-/// failure where they take longer than `limit`.
+/// The outcomes of [`macro_build`] for the worktrees `names`, or a failure where they take longer than `limit`.
+///
+/// Every worktree first runs `prepare` on its root.
 fn macro_builds(
     name: &'static str,
     names: &'static [&'static str],
@@ -2899,14 +2901,15 @@ fn pool(fixture: &Fixture) -> PathBuf {
 }
 
 /// The newest session of the worktree that the slot `number` in `pool` recorded.
-fn kept_session(pool: &Path, number: &str) -> PathBuf {
+fn pool_session(pool: &Path, number: &str) -> PathBuf {
     let record = fs::read_to_string(pool.join(format!("{number}.source"))).unwrap();
     PathBuf::from(record.lines().next().unwrap())
 }
 
-/// Waits until the slot `number` of `pool` is free, which a child that another test forks holds until it runs exec.
+/// Waits until the slot `number` of `pool` is free, which a child that another test forks locks until it runs exec.
 ///
-/// A child forked while this process holds the lock to look holds it too, so the lock is then left alone for a while.
+/// A child that forks while this process locks the slot to look shares that lock, so the lock is then left alone for a
+/// while.
 fn free(pool: &Path, number: usize) {
     while session::choose(pool, vec![number]).is_none_or(|(taken, _)| taken != number) {}
     thread::sleep(Duration::from_millis(50));
@@ -2914,7 +2917,8 @@ fn free(pool: &Path, number: usize) {
 
 /// Takes the slot at `path` for `unit` once it is [`free`].
 ///
-/// It holds every other slot that it takes meanwhile, because the next take prefers a slot that the worktree records.
+/// It keeps every other slot that it takes meanwhile locked, because the next take prefers a slot that the worktree
+/// records.
 fn take(unit: &Unit, args: &[String], store: &Path, files: Files, path: &Path) -> session::Slot {
     let number = path.file_stem().and_then(|stem| stem.to_str()?.parse().ok()).unwrap();
     free(path.parent().unwrap(), number);
@@ -2928,8 +2932,9 @@ fn take(unit: &Unit, args: &[String], store: &Path, files: Files, path: &Path) -
     }
 }
 
-/// Whether `done` holds within five seconds, as a lock does once each child that another test forked while this process
-/// held it has run exec.
+/// Whether `done` returns true within five seconds.
+///
+/// A lock is free once every child that another test forked while this process had the lock has run exec.
 fn eventually(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
@@ -3128,8 +3133,8 @@ fn carried_compile_runs_in_a_slot_and_names_only_the_worktree_to_cargo_and_the_s
             retaken();
             drop(writer);
             assert_eq!(inode(&rmeta), inode(&library));
-            let kept = (!writing).then(|| hash.as_bytes().to_vec());
-            assert_eq!(recalled(&library), kept, "{contents}");
+            let expected = (!writing).then(|| hash.as_bytes().to_vec());
+            assert_eq!(recalled(&library), expected, "{contents}");
         }
     }
     // A link on macOS runs through trucker, which names each library in the slot.
@@ -3149,9 +3154,9 @@ fn session_is_kept_per_slot_and_restored_only_where_the_worktree_has_none_for_th
     rebuilt(&fixture, "a");
     assert_eq!(carried_build(&fixture, "a", "pub fn a() {}", &[]).0, Ok(("miss".to_string(), 0)));
     let pool = pool(&fixture);
-    let kept =
-        |slot: &str| kept_session(&pool, slot).file_name().unwrap().to_str().unwrap().to_string();
-    let first = kept("0");
+    let session_name =
+        |slot: &str| pool_session(&pool, slot).file_name().unwrap().to_str().unwrap().to_string();
+    let first = session_name("0");
     let added = fs::read_to_string(fixture.root.join("store/gc.added")).unwrap();
     assert!(
         pool.join("0.session").exists() && added.lines().count() == 1,
@@ -3162,7 +3167,7 @@ fn session_is_kept_per_slot_and_restored_only_where_the_worktree_has_none_for_th
     assert_eq!(outcome, Ok(("miss session".to_string(), 0)));
     let zero = pool.join("0.slot").display().to_string();
     assert_eq!(sessions(&out), format!("{first} {zero}\n"), "rustc finds the session and its lock");
-    let second = kept("0");
+    let second = session_name("0");
     free(&pool, 0);
     let (outcome, out) = carried_build(&fixture, "b", "pub fn c() {}", &[]);
     assert_eq!(outcome, Ok(("miss".to_string(), 0)), "the worktree's own session is used");
@@ -3180,7 +3185,7 @@ fn session_is_kept_per_slot_and_restored_only_where_the_worktree_has_none_for_th
     let one = pool.join("1.slot").display().to_string();
     assert_eq!((outcome, sessions(&out)), (Ok(("miss".to_string(), 0)), format!("none {one}\n")));
     // The worktree's session belongs to the locked slot 0, so it starts from the session of slot 1.
-    let third = kept("1");
+    let third = session_name("1");
     free(&pool, 1);
     let (outcome, out) = carried_build(&fixture, "b", "pub fn e() {}", &[]);
     assert_eq!(outcome, Ok(("miss session".to_string(), 0)));
@@ -3200,9 +3205,9 @@ fn session_is_kept_per_slot_and_restored_only_where_the_worktree_has_none_for_th
     assert_eq!((outcome, sessions(&out)), snapshot);
     drop(lock);
     // rustc deletes a session only under an exclusive lock of its lock file, which keeps it from being cloned.
-    let session = kept_session(&pool, "0");
+    let session = pool_session(&pool, "0");
     let locked = fs::File::open(
-        session.with_file_name(format!("{}.lock", kept("0").rsplit_once('-').unwrap().0)),
+        session.with_file_name(format!("{}.lock", session_name("0").rsplit_once('-').unwrap().0)),
     );
     locked.as_ref().unwrap().lock().unwrap();
     free(&pool, 0);
@@ -3230,7 +3235,7 @@ fn compile_waits_for_a_busy_slot_with_a_session_only_alone_and_as_long_as_it_sav
     let cold = fs::read_to_string(pool.join("0.cold")).unwrap();
     assert!(cold.parse::<u64>().is_ok(), "a compile without a session records its time");
     let slot = |number: usize| pool.join(format!("{number}.slot")).display().to_string();
-    let held = |number: usize| loop {
+    let lock_slot = |number: usize| loop {
         if let Some((taken, lock)) = session::choose(&pool, vec![number])
             && taken == number
         {
@@ -3239,7 +3244,7 @@ fn compile_waits_for_a_busy_slot_with_a_session_only_alone_and_as_long_as_it_sav
     };
     // Where the pool has no record of a carried compile, a compile does not wait.
     fs::write(pool.join("0.cold"), "5000").unwrap();
-    let lock = held(0);
+    let lock = lock_slot(0);
     let started = Instant::now();
     let (outcome, out) = carried_build(&fixture, "b", "pub fn b() {}", &[]);
     assert!(
@@ -3251,7 +3256,7 @@ fn compile_waits_for_a_busy_slot_with_a_session_only_alone_and_as_long_as_it_sav
         (Ok(("miss".to_string(), 0)), format!("none {}\n", slot(1)))
     );
     // Where another compile waits in the pool, a compile does not wait either.
-    let _one = held(1);
+    let _one = lock_slot(1);
     fs::write(pool.join("0.warm"), "100").unwrap();
     let waiter = fs::File::create(pool.join("wait.lock")).unwrap();
     waiter.lock().unwrap();
@@ -3264,7 +3269,7 @@ fn compile_waits_for_a_busy_slot_with_a_session_only_alone_and_as_long_as_it_sav
     );
     drop(waiter);
     // Otherwise it waits, and takes the slot once it frees up.
-    let _two = held(2);
+    let _two = lock_slot(2);
     thread::scope(|scope| {
         scope.spawn(move || {
             thread::sleep(Duration::from_millis(300));
@@ -3288,7 +3293,7 @@ fn compile_waits_for_a_busy_slot_with_a_session_only_alone_and_as_long_as_it_sav
     }
     fs::write(pool.join("0.cold"), "400").unwrap();
     fs::write(pool.join("0.warm"), "100").unwrap();
-    let _zero = held(0);
+    let _zero = lock_slot(0);
     let started = Instant::now();
     let (outcome, out) = carried_build(&fixture, "e", "pub fn f() {}", &[]);
     assert!(started.elapsed() >= Duration::from_millis(300));
@@ -3312,20 +3317,20 @@ fn session_in_a_store_that_links_is_copied_from_the_recorded_worktree_so_that_a_
     executable(Path::new(&fixture.rustc), &script);
     fs::write(fixture.root.join("store/links"), "").unwrap();
     assert_eq!(carried_build(&fixture, "a", "pub fn a() {}", &[]).0, Ok(("miss".to_string(), 0)));
-    let kept = kept_session(&pool(&fixture), "0").join("0.o");
-    let original = fs::read_to_string(&kept).unwrap();
+    let object = pool_session(&pool(&fixture), "0").join("0.o");
+    let original = fs::read_to_string(&object).unwrap();
     free(&pool(&fixture), 0);
     let (outcome, out) = carried_build(&fixture, "b", "pub fn b() {}", &[]);
     assert_eq!(outcome, Ok(("miss session".to_string(), 0)));
     assert_eq!(fs::read_to_string(out.join("object")).unwrap(), original);
     let inodes = fs::read_to_string(out.join("inodes")).unwrap();
-    let inode = fs::metadata(&kept).unwrap().ino().to_string();
+    let inode = fs::metadata(&object).unwrap().ino().to_string();
     assert!(!inodes.split_whitespace().any(|word| word == inode), "restore copies the session");
 
     // LLVM truncates and writes an object in place, so a session whose object changed after it was recorded is
     // not shared, and the next worktree starts from the snapshot of the pool, which no write reaches.
-    let kept = kept_session(&pool(&fixture), "0").join("0.o");
-    fs::write(&kept, "rewritten").unwrap();
+    let object = pool_session(&pool(&fixture), "0").join("0.o");
+    fs::write(&object, "rewritten").unwrap();
     free(&pool(&fixture), 0);
     let (outcome, out) = carried_build(&fixture, "c", "pub fn c() {}", &[]);
     assert_eq!(outcome, Ok(("miss session".to_string(), 0)));
@@ -3400,7 +3405,7 @@ fn compile_from_a_workspace_below_the_worktree_root_runs_in_a_nested_mirror_and_
 /// A fixture whose stand-in bakes its working directory into the rlib after it notifies the metadata.
 ///
 /// It bakes the path as `env!("CARGO_MANIFEST_DIR")` bakes the rewritten manifest directory, and also writes a warning.
-/// Where `tracked`, the dep-info records the variable before its notification, as rustc writes them.
+/// Where `tracked`, the dep-info records the variable before its notification, which is the order that rustc uses.
 fn baking(name: &str, tracked: bool) -> Fixture {
     let bakes =
         "$(echo \"$args\" | cut -d' ' -f3)$(pwd -P | tr -d '\\n' > \"$out/libfoo-abc.rlib\")";
@@ -3505,7 +3510,7 @@ fn crash_after_a_restored_session_deletes_it_and_compiles_again() {
     let fixture = own("crash");
     let poisoned = carried_build(&fixture, "a", "pub fn a() {} // poison", &[]);
     assert_eq!(poisoned.0, Ok(("miss".to_string(), 0)));
-    assert!(kept_session(&pool(&fixture), "0").join("poison").exists());
+    assert!(pool_session(&pool(&fixture), "0").join("poison").exists());
     free(&pool(&fixture), 0);
     let (outcome, out) = carried_build(&fixture, "b", "pub fn b() {}", &[]);
     assert_eq!(outcome, Ok(("miss".to_string(), 0)));
@@ -3513,9 +3518,12 @@ fn crash_after_a_restored_session_deletes_it_and_compiles_again() {
     assert!(
         sessions(&out).ends_with(&format!("none {}\n", pool(&fixture).join("0.slot").display()))
     );
-    let kept = kept_session(&pool(&fixture), "0");
-    let snapshot = pool(&fixture).join("0.session/foo-1x").join(kept.file_name().unwrap());
-    assert!(!kept.join("poison").exists() && snapshot.exists(), "the snapshot is taken again");
+    let slot_session = pool_session(&pool(&fixture), "0");
+    let snapshot = pool(&fixture).join("0.session/foo-1x").join(slot_session.file_name().unwrap());
+    assert!(
+        !slot_session.join("poison").exists() && snapshot.exists(),
+        "the snapshot is taken again"
+    );
 
     // The restored session is deleted only under an exclusive lock of its lock file, as rustc deletes one, and where
     // that fails no compile takes it as the slot's again.
@@ -3547,7 +3555,7 @@ fn crash_after_a_restored_session_deletes_it_and_compiles_again() {
 fn session_whose_file_was_written_after_it_was_recorded_is_not_restored() {
     let fixture = own("rewritten");
     assert_eq!(carried_build(&fixture, "a", "pub fn a() {}", &[]).0, Ok(("miss".to_string(), 0)));
-    fs::write(kept_session(&pool(&fixture), "0").join("dep-graph.bin"), "graph").unwrap();
+    fs::write(pool_session(&pool(&fixture), "0").join("dep-graph.bin"), "graph").unwrap();
     fs::remove_dir_all(pool(&fixture).join("0.session")).unwrap();
     free(&pool(&fixture), 0);
     let (outcome, out) = carried_build(&fixture, "b", "pub fn b() {}", &[]);
@@ -3562,7 +3570,7 @@ fn worktree_after_the_recorded_one_was_removed_starts_from_the_snapshot_of_the_p
     let fixture = own("removed");
     assert_eq!(carried_build(&fixture, "a", "pub fn a() {}", &[]).0, Ok(("miss".to_string(), 0)));
     let pool = pool(&fixture);
-    let first = kept_session(&pool, "0").file_name().unwrap().to_str().unwrap().to_string();
+    let first = pool_session(&pool, "0").file_name().unwrap().to_str().unwrap().to_string();
     free(&pool, 0);
     let carried = carried_build(&fixture, "b", "pub fn b() {}", &[]).0;
     assert_eq!(carried, Ok(("miss session".to_string(), 0)));
@@ -3573,7 +3581,7 @@ fn worktree_after_the_recorded_one_was_removed_starts_from_the_snapshot_of_the_p
         assert_eq!(carried_build(&fixture, "b", edit, &[]).0, Ok(("miss".to_string(), 0)));
     }
     assert_eq!(snapshot(), taken, "an edit in the worktree takes no snapshot");
-    assert!(kept_session(&pool, "0").starts_with(fixture.root.join("b")));
+    assert!(pool_session(&pool, "0").starts_with(fixture.root.join("b")));
     fs::remove_dir_all(fixture.root.join("a")).unwrap();
     fs::remove_dir_all(fixture.root.join("b")).unwrap();
     free(&pool, 0);
@@ -4183,7 +4191,7 @@ fn miss_names_the_parts_of_its_key_that_differ_from_the_last_stored_compile() {
     assert_eq!(
         notes(&store)[1],
         format!(
-            "note missed foo-abc against this target: tree {tree}, which this target rewrote since"
+            "note missed foo-abc against this target: tree {tree}, rewritten since by this target"
         )
     );
     fs::remove_dir_all(fixture.root.join("c/target/debug/build/foo/run")).unwrap();
@@ -4231,9 +4239,9 @@ fn miss_of_equal_parts_whose_reads_select_another_entry_names_sources() {
 /// A checkout `name` of a workspace whose crate `pycc` has a build script and dependents `d1` and `app`, with the
 /// arguments of each crate's compile.
 ///
-/// The script records a hash of its absolute OUT_DIR in `c.record`, beside the archive whose directory it names in
-/// `rustc-link-search`, as pycc's build script did. cargo passes that directory to the dependents too. `d1` reads the
-/// metadata of pycc, as a pipelined library does, and `app` its library.
+/// The script records a hash of its absolute OUT_DIR in `c.record`, as pycc's build script did. That file lies in the
+/// directory of the archive, which the script names in `rustc-link-search`. cargo passes that directory to the
+/// dependents too. `d1` reads the metadata of pycc, as a pipelined library does, and `app` its library.
 fn checkout(fixture: &Fixture, name: &str) -> [Vec<String>; 3] {
     let (root, build) =
         (fixture.root.join(name), fixture.root.join(name).join("target/debug/build"));

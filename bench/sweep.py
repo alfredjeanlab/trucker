@@ -7,8 +7,8 @@
     python3 -I bench/sweep.py report <out>                    the Markdown report of a sweep
 
 A test log ends with the line `sweep: exit <status>`, which bench/sweep appends. A test is named by its binary and
-its name, so two binaries that share a test name do not collide, and a binary that fails without naming a test, as
-one with `harness = false` can, counts as a test of its own.
+its name, so two binaries that share a test name do not collide. A binary with `harness = false` can fail without
+naming a test, and such a binary counts as a test of its own.
 """
 
 import json
@@ -54,8 +54,9 @@ def source(directory):
 
 
 def outcomes(store, log):
-    """Counts the outcomes of the lines whose crate the build ran, because builds of other crates that run at the same
-    time write to the same log."""
+    """Counts the outcomes of the lines whose crate the build ran.
+
+    Builds of other crates that run at the same time write to the same log."""
     names = set(re.findall(r"--crate-name (\S+)", Path(log).read_text(errors="replace")))
     fields = (line.split(maxsplit=3) for line in Path(store).read_text(errors="replace").splitlines())
     print(json.dumps(dict(Counter(f[3] for f in fields if len(f) == 4 and f[1] in names))))
@@ -101,8 +102,9 @@ def differences(p, t):
 
 
 def mismatches(logs, step):
-    """The tests whose outcome under trucker in `step` differed from plain cargo's, in the first run and in the rerun
-    of both, if there was one."""
+    """The tests whose outcome under trucker in `step` differed from plain cargo's in the first run.
+
+    Where there was a rerun of both, a test must differ in the rerun too."""
     first = differences(logs / "P.test.log", logs / f"{step}.test.log")
     if first and (logs / "P2.test.log").exists():
         first &= differences(logs / "P2.test.log", logs / "T2.test.log")
@@ -180,7 +182,7 @@ def report(out):
     print("| ----- | ------- | ---------------- | ----------------- | ------------ | --------------- | "
           "---------------- | ------- |")
     print("\n".join(rows))
-    print("\nA version with `*` built with a lockfile that `bench/sweep fetch` generated, which its commit pins.\n")
+    print("\nA version with `*` built with a lockfile that `bench/sweep fetch` generated and that its commit pins.\n")
     print(f"- trucker matched plain cargo on {len(matched)} of the {len(matched) + len(mismatched)} crates that plain "
           f"cargo builds. The sweep skipped {len(skipped)} more.")
     for name, verdict, problems in mismatched:

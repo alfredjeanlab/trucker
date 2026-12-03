@@ -3,12 +3,12 @@
 //! rustc reuses a session only where the working directory, the remapped prefix and the paths in its arguments equal
 //! those of the compile that wrote it. A carried compile therefore runs in a slot, a directory of the store that
 //! mirrors the worktree and whose path replaces it in the arguments and environment. A worktree without a session for
-//! the slot starts from a clone or copy of the session that the slot recorded, never from a hard link, or else from the
-//! snapshot of the pool. A slot that cannot be set up leaves the compile uncarried.
+//! the slot starts from a clone or copy of the session that the slot recorded, or else from the snapshot of the pool.
+//! It never starts from a hard link. A slot that cannot be set up leaves the compile uncarried.
 //!
 //! rustc deletes a session under an exclusive lock, and writes into it under a shared one. It also empties a session
 //! that it cannot use, truncates a hard-linked object in place, and checks only that a work product exists. So a
-//! session is taken under a shared lock, and used only where each file keeps its recorded length and mtime, which is
+//! session is taken under a shared lock. It is used only where each file keeps its recorded length and mtime, which is
 //! the bar of the freshness check of cargo. AGENTS.md gives the whole argument.
 
 use std::collections::{HashMap, HashSet};
@@ -125,13 +125,13 @@ impl Slot {
         let sessions = Path::new(incremental).join(&subdirectory);
         let recorded = newest(&sessions)
             .and_then(|_| fs::read_to_string(sessions.join(SLOT)).ok()?.parse::<usize>().ok());
-        let (mut kept, mut cold, mut warm) = (Vec::new(), Duration::ZERO, Duration::ZERO);
+        let (mut sources, mut cold, mut warm) = (Vec::new(), Duration::ZERO, Duration::ZERO);
         for entry in fs::read_dir(&pool).ok()?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(number) = name.strip_suffix(".source").and_then(|n| n.parse::<usize>().ok())
                 && let Some(modified) = entry.metadata().ok().and_then(|file| file.modified().ok())
             {
-                kept.push((modified, number));
+                sources.push((modified, number));
             } else if let Some(time) = [(".cold", &mut cold), (".warm", &mut warm)]
                 .into_iter()
                 .find_map(|(kind, time)| name.ends_with(kind).then_some(time))
@@ -141,9 +141,10 @@ impl Slot {
                 *time = (*time).max(Duration::from_millis(milliseconds.unwrap_or(0)));
             }
         }
-        kept.sort_by(|a, b| b.cmp(a));
+        sources.sort_by(|a, b| b.cmp(a));
         let mut preferred = Vec::from_iter(recorded);
-        preferred.extend(kept.iter().map(|(_, number)| *number).filter(|n| Some(*n) != recorded));
+        preferred
+            .extend(sources.iter().map(|(_, number)| *number).filter(|n| Some(*n) != recorded));
         // A compile waits for a slot with a session no longer than a carried compile saves on a cold one, and not at all
         // where the pool has no record of both. Only one compile of a pool waits, because the ones behind it would
         // queue for longer than a cold compile, and each that starts cold in its own slot carries its later edits.
@@ -202,46 +203,47 @@ impl Slot {
 
     /// Makes the slot mirror the worktree from its root down to the working directory of cargo.
     ///
-    /// The slot holds a real directory for each directory on that path, a symlink to every other entry beside them, and
-    /// [`LIBRARIES`] at its root. rustc runs in a real directory, so it does not resolve the path, and the path does
-    /// not differ between worktrees. An entry that already is the directory or symlink that it must be stays, so a slot
-    /// that mirrors the worktree is only read. An entry that cannot be linked fails the mirror, so the crate compiles
-    /// without a slot.
+    /// The slot contains a real directory for each directory on that path, and [`LIBRARIES`] at its root. Every other
+    /// entry of those directories becomes a symlink. Because rustc runs in a real directory, it does not resolve the
+    /// path, and the path does not differ between worktrees. An entry that already is the directory or symlink that it
+    /// must be stays, so a slot that mirrors the worktree is only read. An entry that cannot be linked fails the
+    /// mirror, so the crate compiles without a slot.
     fn mirror(&self) -> io::Result<()> {
         let (mut real, mut copy) = (PathBuf::from(&self.worktree), PathBuf::from(&self.path));
         let mut down = self.relative.iter();
-        let mut kept = Some(OsString::from(LIBRARIES));
+        let mut reserved = Some(OsString::from(LIBRARIES));
         loop {
             fs::create_dir_all(&copy)?;
             let next = down.next();
-            let mut wanted = std::collections::HashMap::new();
+            let mut symlinks = std::collections::HashMap::new();
             for entry in fs::read_dir(&real)? {
                 let entry = entry?;
                 if Some(entry.file_name().as_os_str()) != next {
-                    wanted.insert(entry.file_name(), entry.path());
+                    symlinks.insert(entry.file_name(), entry.path());
                 }
             }
             for entry in fs::read_dir(&copy)? {
                 let name = entry?.file_name();
                 let path = copy.join(&name);
                 let directory = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-                if directory && (Some(name.as_os_str()) == next || Some(&name) == kept.as_ref()) {
+                if directory && (Some(name.as_os_str()) == next || Some(&name) == reserved.as_ref())
+                {
                     continue;
                 }
-                if wanted
+                if symlinks
                     .get(&name)
                     .is_some_and(|target| fs::read_link(&path).is_ok_and(|link| link == *target))
                 {
-                    wanted.remove(&name);
+                    symlinks.remove(&name);
                     continue;
                 }
                 if directory { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }?;
             }
-            for (name, target) in wanted {
+            for (name, target) in symlinks {
                 std::os::unix::fs::symlink(target, copy.join(name))?;
             }
             let Some(next) = next else { return Ok(()) };
-            (real, copy, kept) = (real.join(next), copy.join(next), None);
+            (real, copy, reserved) = (real.join(next), copy.join(next), None);
         }
     }
 
@@ -253,7 +255,7 @@ impl Slot {
     /// on disk until the next compile that links. A hard link stays while it is the inode of the library, which a write
     /// in place reaches. `<number>.libraries` in the pool lists each clone with the [`identity`] of its library before
     /// the clone and its own after, and a clone stays only where both match again.
-    /// A library is listed only where its ctime was over a second old before it was read, because a write in the same
+    /// A library is listed only where its ctime was over a second old before it was read. Otherwise a write in the same
     /// tick of a coarse clock would leave its identity alone. The file is removed while the libraries change, and the
     /// libraries are removed where it is missing. A fourth field is left empty, and only a manifest that has it is
     /// read.
@@ -280,9 +282,9 @@ impl Slot {
             [name, library, copy, _] => Some((PathBuf::from(name), (library.into(), copy.into()))),
             _ => None,
         };
-        let kept = text.ok().and_then(|text| text.lines().map(line).collect::<Option<_>>());
-        let mut kept: HashMap<PathBuf, (String, String)> = match kept {
-            Some(kept) => kept,
+        let previous = text.ok().and_then(|text| text.lines().map(line).collect::<Option<_>>());
+        let mut previous: HashMap<PathBuf, (String, String)> = match previous {
+            Some(previous) => previous,
             None => absent(fs::remove_dir_all(&libraries)).map(|()| HashMap::new())?,
         };
         let (mut written, mut shared) = (String::new(), Vec::new());
@@ -294,7 +296,7 @@ impl Slot {
         };
         for directory in directories {
             fs::create_dir_all(libraries.join(directory))?;
-            let (mut named, mut stale) = (HashSet::new(), Vec::new());
+            let (mut current, mut stale) = (HashSet::new(), Vec::new());
             for entry in fs::read_dir(Path::new(&self.worktree).join(directory))? {
                 let path = entry?.path();
                 let name = Path::new(directory).join(path.file_name().unwrap_or_default());
@@ -309,17 +311,17 @@ impl Slot {
                 let linked = fs::metadata(&copy).is_ok_and(|copy| {
                     (copy.dev(), copy.ino()) == (file.dev(), file.ino()) && self.links_libraries()
                 });
-                let recorded = kept.remove(&name);
+                let recorded = previous.remove(&name);
                 if !linked
-                    && recorded.is_none_or(|(was, made)| {
-                        was != source || identity(&copy).ok() != Some(made)
+                    && recorded.is_none_or(|(was, copy_identity)| {
+                        was != source || identity(&copy).ok() != Some(copy_identity)
                     })
                 {
                     stale.push((name, path, copy, file));
                     continue;
                 }
                 written += &record(&name, &file, &copy)?;
-                named.insert(copy);
+                current.insert(copy);
             }
             let same = self.same_contents(&stale);
             for ((name, path, copy, file), same) in stale.into_iter().zip(same) {
@@ -332,17 +334,17 @@ impl Slot {
                     shared.push(copy.clone());
                 }
                 written += &record(&name, &file, &copy)?;
-                named.insert(copy);
+                current.insert(copy);
             }
             for entry in fs::read_dir(libraries.join(directory))? {
                 let path = entry?.path();
-                if !named.contains(&path) {
+                if !current.contains(&path) {
                     let directory = fs::symlink_metadata(&path).is_ok_and(|file| file.is_dir());
                     if directory { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }?;
                 }
             }
         }
-        for name in kept.keys() {
+        for name in previous.keys() {
             absent(fs::remove_file(libraries.join(name)))?;
         }
         let staging = self.pool.join(format!("{}.libraries.{}", self.number, std::process::id()));
@@ -353,8 +355,9 @@ impl Slot {
     /// Whether the slot hard-links its libraries rather than cloning them.
     ///
     /// Linux and a filesystem that cannot clone link them. A clone on Linux does not share the page cache of its
-    /// library, so the link of a large binary would read every new library from disk again. macOS clones them, because
-    /// a hard link sets the ctime of the library, which drops its memo, and only [`link_remembered`] on Linux recovers it.
+    /// library, so the link of a large binary would read every new library from disk again. On macOS the slot clones
+    /// them, because a hard link sets the ctime of the library, which drops its memo. Only [`link_remembered`] on Linux
+    /// recovers it.
     fn links_libraries(&self) -> bool {
         cfg!(target_os = "linux") || self.files == Files::Links
     }
@@ -378,20 +381,20 @@ impl Slot {
     ///
     /// The library must still have that identity after the clone, so the clone has the contents that were hashed. A
     /// later worktree then keeps the clone without reading it, which [`Slot::same_contents`] would do from disk. The
-    /// clone is remembered although its times are new, because the clone is whole once it returns, and nothing writes
-    /// it in place afterwards, as rustc and the linker only read it and trucker replaces it by a new clone.
+    /// clone is remembered although its times are new, because the clone is whole once it returns. Afterwards rustc and
+    /// the linker only read it, and trucker replaces it by a new clone rather than writing it in place.
     fn remember_clone(&self, file: &fs::Metadata, library: &Path, copy: &Path) {
         let Some(memos) = self.memos().filter(|_| self.files == Files::Clones) else { return };
         let before = identity_of(file);
         let Some(hash) = crate::unit::recalled(&memos, &before) else { return };
         if identity(library).is_ok_and(|now| now == before)
-            && let Ok(made) = identity(copy)
+            && let Ok(copy_identity) = identity(copy)
         {
-            let _ = crate::unit::remember(&memos, &made, &hash);
+            let _ = crate::unit::remember(&memos, &copy_identity, &hash);
         }
     }
 
-    /// The directory of the store that holds remembered hashes.
+    /// The directory of the store that contains remembered hashes.
     fn memos(&self) -> Option<PathBuf> {
         self.pool.parent().and_then(Path::parent).map(|store| store.join("hashes"))
     }
@@ -429,12 +432,14 @@ impl Slot {
                 copy
             }
             Err(_) => {
-                let (crate_directory, kept) =
+                let (crate_directory, snapshot) =
                     newest(&self.snapshot_path()).ok_or(io::ErrorKind::NotFound)?;
                 remove_sessions(&self.sessions)?;
-                let copy =
-                    self.sessions.join(crate_directory).join(kept.file_name().unwrap_or_default());
-                self.files.duplicate_tree(&kept, &copy)?;
+                let copy = self
+                    .sessions
+                    .join(crate_directory)
+                    .join(snapshot.file_name().unwrap_or_default());
+                self.files.duplicate_tree(&snapshot, &copy)?;
                 copy
             }
         };
@@ -445,14 +450,15 @@ impl Slot {
 
     /// Shares the session that the slot recorded into the sessions of the crate, and returns the path of the copy.
     ///
-    /// The session must still be the newest of a worktree whose sessions name the slot. rustc deletes a finalized
-    /// session only under an exclusive lock of its lock file, so the session is shared under a shared one. Under a
+    /// The session must still be the newest of a worktree whose sessions name the slot. A finalized session is deleted
+    /// by rustc only under an exclusive lock of its lock file, so the session is shared under a shared one. Under a
     /// shared lock, rustc can still empty the session, and an object of the session shares its inode with an output
     /// that rustc writes in place. So the session is used only where each file keeps the length and mtime that
     /// [`Slot::keep`] recorded once it is cloned.
     fn restore_recorded(&self) -> io::Result<PathBuf> {
         let record = fs::read_to_string(self.pool.join(format!("{}.source", self.number)))?;
-        let (recorded, listed) = record.split_once('\n').ok_or(io::ErrorKind::InvalidData)?;
+        let (recorded, recorded_listing) =
+            record.split_once('\n').ok_or(io::ErrorKind::InvalidData)?;
         let source = Path::new(recorded).parent().and_then(Path::parent);
         let source = source.ok_or(io::ErrorKind::InvalidData)?;
         if fs::read_to_string(source.join(SLOT))? != self.number.to_string() {
@@ -464,23 +470,23 @@ impl Slot {
         }
         let name = session.file_name().unwrap_or_default().to_string_lossy();
         let lock = format!("{}.lock", name.rsplit_once('-').map_or(&*name, |(stem, _)| stem));
-        let held = source.join(&crate_directory).join(&lock);
+        let lock_path = source.join(&crate_directory).join(&lock);
         // A lock file that rustc removed after it was opened belongs to a deleted session.
-        let shared = fs::File::open(&held)?;
+        let shared = fs::File::open(&lock_path)?;
         shared.try_lock_shared().map_err(|_| io::ErrorKind::WouldBlock)?;
-        if fs::metadata(&held)?.ino() != shared.metadata()?.ino() {
+        if fs::metadata(&lock_path)?.ino() != shared.metadata()?.ino() {
             return Err(io::ErrorKind::NotFound.into());
         }
         remove_sessions(&self.sessions)?;
         let copy = self.sessions.join(crate_directory).join(&*name);
         self.files.duplicate_tree(&session, &copy)?;
-        if listing(&session)?.0 != listed {
+        if listing(&session)?.0 != recorded_listing {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(copy)
     }
 
-    /// The directory of the pool that holds the snapshot of an earlier session of the slot.
+    /// The directory of the pool that contains the snapshot of an earlier session of the slot.
     fn snapshot_path(&self) -> PathBuf {
         self.pool.join(format!("{}.session", self.number))
     }
@@ -489,22 +495,22 @@ impl Slot {
     /// `gc.added`.
     ///
     /// The snapshot is staged and renamed into place, so a killed process does not leave a partial one. Only the
-    /// process that holds the lock of the slot writes or reads it.
+    /// process that locks the slot writes or reads it.
     fn snapshot(&self, session: &Path) -> io::Result<()> {
-        let (kept, crate_directory) =
+        let (snapshot_path, crate_directory) =
             (self.snapshot_path(), session.parent().and_then(Path::file_name));
-        let staging = kept.with_extension(format!("session.{}", std::process::id()));
+        let staging = snapshot_path.with_extension(format!("session.{}", std::process::id()));
         let destination = staging.join(crate_directory.unwrap_or_default());
         let snapshot = self
             .files
             .duplicate_tree(session, &destination.join(session.file_name().unwrap_or_default()));
         let replaced = snapshot
-            .and_then(|()| absent(fs::remove_dir_all(&kept)))
-            .and_then(|()| fs::rename(&staging, &kept));
+            .and_then(|()| absent(fs::remove_dir_all(&snapshot_path)))
+            .and_then(|()| fs::rename(&staging, &snapshot_path));
         if replaced.is_err() {
             let _ = fs::remove_dir_all(&staging);
         } else if let Some(store) = self.pool.parent().and_then(Path::parent) {
-            crate::gc::add(store, &kept);
+            crate::gc::add(store, &snapshot_path);
         }
         replaced
     }
@@ -579,9 +585,9 @@ impl Slot {
     /// Records the newest session of the crate in the worktree, with its [`listing`], as the session that the slot
     /// compiled last.
     ///
-    /// [`Slot::restore`] shares it into a worktree that has no session for the slot. Where the pool keeps no snapshot,
-    /// it takes one of this session, and keeps it only where every file still has its recorded length and mtime
-    /// afterwards.
+    /// [`Slot::restore`] shares it into a worktree that has no session for the slot. Where the pool does not have a
+    /// snapshot, it takes one of this session, and keeps it only where every file still has its recorded length and
+    /// mtime afterwards.
     ///
     /// The session is recorded only where each mtime is older than the record, so a later write in the same tick of a
     /// coarse clock cannot leave an mtime alone.
@@ -589,16 +595,16 @@ impl Slot {
         let (_, session) = newest(&self.sessions).ok_or(io::ErrorKind::NotFound)?;
         let staging = self.pool.join(format!("{}.source.{}", self.number, std::process::id()));
         fs::write(&staging, "")?;
-        let (listed, latest) = listing(&session)?;
+        let (contents, latest) = listing(&session)?;
         if latest >= fs::metadata(&staging)?.modified()? {
             return absent(fs::remove_file(&staging)).and(Err(io::ErrorKind::InvalidData.into()));
         }
-        let record = [session.as_os_str().as_encoded_bytes(), b"\n", listed.as_bytes()].concat();
+        let record = [session.as_os_str().as_encoded_bytes(), b"\n", contents.as_bytes()].concat();
         fs::write(&staging, record)?;
         fs::rename(&staging, self.pool.join(format!("{}.source", self.number)))?;
         if !self.snapshot_path().exists()
             && self.snapshot(&session).is_ok()
-            && listing(&session).ok().map(|(now, _)| now) != Some(listed)
+            && listing(&session).ok().map(|(now, _)| now) != Some(contents)
         {
             absent(fs::remove_dir_all(self.snapshot_path()))?;
         }
@@ -647,11 +653,11 @@ impl Slot {
     }
 }
 
-/// Hard-links `library` to `copy`, and remembers for the link the hash that `memos` hold for the library.
+/// Hard-links `library` to `copy`, and remembers for the link the hash that `memos` store for the library.
 ///
 /// The link sets the ctime of the library, which drops its memo. The kernel grants a read lease only while no
-/// descriptor has the file open for writing, and breaks it at an open for writing or a truncate. So a lease held from
-/// before the link to after it shows that the contents still have the hash, whatever the times say. A break of the
+/// descriptor has the file open for writing, and breaks it at an open for writing or a truncate. So a lease that lasts
+/// from before the link to after it shows that the contents still have the hash, whatever the times say. A break of the
 /// lease raises SIGURG, which a process ignores by default, rather than SIGIO, which would end it.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
@@ -670,10 +676,11 @@ fn link_remembered(library: &Path, copy: &Path, memos: &Path) -> io::Result<()> 
     fs::hard_link(library, copy)?;
     let (after, linked) = (file.metadata(), fs::metadata(copy));
     // SAFETY: as above.
-    let held = leased && unsafe { libc::fcntl(descriptor, libc::F_GETLEASE) } == libc::F_RDLCK;
+    let read_lease =
+        leased && unsafe { libc::fcntl(descriptor, libc::F_GETLEASE) } == libc::F_RDLCK;
     drop(file);
     let stamp = |file: &fs::Metadata| (file.len(), file.mtime(), file.mtime_nsec());
-    if held
+    if read_lease
         && let (Ok(after), Ok(linked)) = (after, linked)
         && (linked.dev(), linked.ino()) == (after.dev(), after.ino())
         && stamp(&after) == stamp(&before)
@@ -819,10 +826,10 @@ pub fn choose(pool: &Path, preferred: Vec<usize>) -> Option<(usize, fs::File)> {
     None
 }
 
-/// The first of `warm` whose lock in `pool` this process takes within `patience`, which it polls for while it holds
-/// the lock `wait.lock` of the pool.
+/// The first of `warm` whose lock in `pool` this process takes within `patience`, which it polls for while it has
+/// locked `wait.lock` of the pool.
 ///
-/// It is `None` after `patience`, at once where another process holds `wait.lock`, or where a lock file cannot be
+/// It is `None` after `patience`, at once where another process has locked `wait.lock`, or where a lock file cannot be
 /// opened or locked.
 fn wait(pool: &Path, warm: &[usize], patience: Duration) -> Option<(usize, fs::File)> {
     let started = Instant::now();
@@ -845,9 +852,9 @@ fn wait(pool: &Path, warm: &[usize], patience: Duration) -> Option<(usize, fs::F
     }
 }
 
-/// The lock of the slot `number` in `pool`, or `Some(None)` where another process holds it.
+/// The lock of the slot `number` in `pool`, or `Some(None)` where another process has locked it.
 ///
-/// A lock file that gc removed after it was opened counts as held, because another process may lock its successor. It
+/// A lock file that gc removed after it was opened counts as busy, because another process may lock its successor. It
 /// is `None` where the lock file cannot be opened or locked.
 fn lock(pool: &Path, number: usize) -> Option<Option<fs::File>> {
     let path = pool.join(format!("{number}.lock"));
@@ -893,7 +900,7 @@ fn newest(sessions: &Path) -> Option<(OsString, PathBuf)> {
 /// Each entry of `session` with its length and mtime, which every write to it changes, and the latest of those mtimes.
 ///
 /// The metadata of a library is listed without its mtime, because rustc replaces it by a rename and never writes it in
-/// place. cargo sets back that mtime once a check ends.
+/// place. Once a check ends, cargo sets back that mtime.
 fn listing(session: &Path) -> io::Result<(String, SystemTime)> {
     let (mut lines, mut latest) = (Vec::new(), SystemTime::UNIX_EPOCH);
     for (path, _) in crate::store::tree(session)? {

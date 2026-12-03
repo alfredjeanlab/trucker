@@ -1,8 +1,9 @@
 //! The scan for baked paths on Windows, which matches every spelling that a path of a root can take in an output.
 //!
 //! Windows compares paths without regard to ASCII case and accepts `/` for `\`, and JSON doubles each `\`. So a root
-//! matches where its components follow each other in any case, separated by one or two of `\` and `/`, in UTF-8 or in
-//! UTF-16LE, as a resource or a PDB holds text. The drive is left out, so a path that MSYS spells as `/c/w` matches too.
+//! matches where its components follow each other in any case, separated by one or two of `\` and `/`. It matches in
+//! UTF-8, and in UTF-16LE, which is the encoding of the text in a resource or a PDB. The drive is left out, so a path
+//! that MSYS writes as `/c/w` matches too.
 //! A root must be ASCII, as [`crate::windows::is_canonical`] checks, so ASCII folding covers every match that NTFS makes.
 
 /// The roots that a scan looks for, each as its components after the drive in lower case.
