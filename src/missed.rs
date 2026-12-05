@@ -482,11 +482,11 @@ fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
             Vec::from_iter(libraries.chain(trees.filter_map(|tree| by_subject.get(tree))).copied());
         let inherited =
             BTreeSet::from_iter(upstream.iter().flat_map(|&up| subjects[up].iter().copied()));
-        let follows =
-            !upstream.is_empty() && note.subjects().all(|subject| inherited.contains(subject));
-        causes.push(match follows {
-            true => upstream.iter().flat_map(|&up| causes[up].iter().copied()).collect(),
-            false => BTreeSet::from([at]),
+        let cause =
+            upstream.is_empty() || !note.subjects().all(|subject| inherited.contains(subject));
+        causes.push(match cause {
+            true => BTreeSet::from([at]),
+            false => upstream.iter().flat_map(|&up| causes[up].iter().copied()).collect(),
         });
         subjects.push(inherited.into_iter().chain(note.subjects()).collect());
         by_subject.extend(note.subjects().map(|subject| (subject, at)));
