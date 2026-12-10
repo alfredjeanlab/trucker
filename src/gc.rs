@@ -52,7 +52,6 @@ const CAP_PERCENT: u64 = 10;
 /// - A large workspace reached about 12 GB across a change of its dependencies.
 const CAP_MINIMUM: u64 = 16 * GIB;
 
-/// The largest cap, because a large disk does not justify a cache that takes more than plain cargo would need.
 const CAP_MAXIMUM: u64 = 100 * GIB;
 
 /// The variable that sets the cap in place of the computed one where the stores of a machine need more or less.

@@ -465,7 +465,7 @@ pub mod session {
     /// Does nothing, because no reader is started on Windows.
     pub fn read() {}
 
-    /// Does nothing, because the page cache of a clone on Windows is not measured.
+    /// Leaves the page cache of the restored libraries to the first link.
     pub fn read_later(_: &Unit, _: &Path) {}
 
     /// Whether a compile of an own crate would be carried but for ThinLTO, which is always false without sessions.

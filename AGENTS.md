@@ -109,7 +109,7 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     the last stored compile of the crate with the same normalized arguments, whose digests a memo under `hashes` keeps.
     A key keeps the values of its parts, so a hit hashes nothing more. A tree that differs is compared file by file with
     the earlier tree, where that tree still hashes as the memo recorded. A note names a path only through the
-    placeholders, because the bench commits its logs, and `trucker stats` does not count notes.
+    placeholders, because the bench commits its logs. `trucker stats` skips these notes.
     `trucker missed` ranks the causes in the notes. A miss follows from the latest notes of the libraries that differ,
     and of the trees of other packages that differ, because cargo passes the link search directories of a build
     script to every dependent. A miss that differs in a part that none of those notes names is a cause.
@@ -124,7 +124,7 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
 Each Unix item stays as it is under `#[cfg(unix)]`, and its Windows twin sits beside it under `#[cfg(windows)]`, so a
 change for Windows never changes the Unix build.
 
-  - Windows has no slots, carried sessions or candidates, because own crates are not cached there.
+  - Windows caches only third-party crates, so it has no slots, carried sessions or candidates.
   - A root that Windows could spell another way, as through a `subst` or network drive, runs as
     `passthrough path-spelling`.
   - No hash is remembered, because a process can set back the change time of a file on Windows.

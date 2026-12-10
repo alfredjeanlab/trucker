@@ -5,7 +5,7 @@
 //!   - On APFS, the blocks of a file that shares all of them with clones have a [`Key::Clone`], and their `file_count`
 //!     is the clone count that APFS reports.
 //!   - On XFS and btrfs, an extent that FIEMAP flags as shared has a [`Key::Extent`], and its `file_count` is unknown,
-//!     because FIEMAP does not report how many files share it.
+//!     because FIEMAP reports only that an extent is shared.
 //!
 //! A clone that was partly written shares the rest of its blocks with its source, which only XFS and btrfs report.
 //! On APFS it counts all of its blocks, because the private size of a file can lag behind a write.

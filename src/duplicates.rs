@@ -110,8 +110,7 @@ fn compatible(version: &str) -> String {
 /// include all of the other's.
 ///
 /// A second section names each own crate whose slowest stored compile took [`THIN_LTO_REPORTED`] or more under
-/// [`thin_lto`]. Its profile avoids that with `lto = "off"`. Only an incremental compile counts, because a release
-/// build is not incremental.
+/// [`thin_lto`]. Its profile avoids that with `lto = "off"`. Only an incremental compile counts.
 pub fn report(entries: &Path, start: u64) -> String {
     let stored =
         |path: &Path| fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok();

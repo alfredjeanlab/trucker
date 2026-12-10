@@ -467,7 +467,7 @@ pub fn write_reads(entries: &Path, key: &str, reads: &str) -> io::Result<()> {
 
 /// Records a use of `entry`, and of the `.reads` file of `key` in `entries`, by setting their mtime to now.
 ///
-/// gc removes a `.reads` file by its mtime, because the name of an entry that it selects does not contain the key.
+/// gc removes a `.reads` file by its mtime, because the names of the entries that it selects omit the key.
 pub fn touch(entries: &Path, key: &str, entry: &Path) {
     for path in [entry, &reads_of(entries, key)] {
         #[cfg(unix)]

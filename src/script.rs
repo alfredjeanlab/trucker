@@ -35,8 +35,8 @@ const REAL: &str = "real.exe";
 
 /// Moves the build script at `script` aside and duplicates a copy of this wrapper into its place.
 ///
-/// Where a step fails, the real script is put back. The log then names the run as `passthrough no-stand-in`, because a
-/// stand-in will not log it.
+/// Where a step fails, the real script is put back. The log then names the run as `passthrough no-stand-in`, because only
+/// a stand-in logs the runs of a script.
 pub fn install(script: &Path, store: &Path, files: Files) -> io::Result<()> {
     let started = Instant::now();
     let stand_in = wrapper_copy(store);
@@ -579,7 +579,7 @@ impl Run {
 
     /// The unkeyed variables that the script's `stdout` names in `rerun-if-env-changed`.
     ///
-    /// Fails where `rerun-if-changed` names a file outside CARGO_HOME and OUT_DIR, because an entry does not cover it.
+    /// Fails where `rerun-if-changed` names a file outside CARGO_HOME and OUT_DIR, because an entry covers only files inside them.
     fn reads(&self, stdout: &str) -> Result<String, &'static str> {
         let mut reads = Vec::new();
         for line in stdout.lines() {
