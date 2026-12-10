@@ -1,5 +1,4 @@
-//! The removal of the entries and slots that no build has used for a while, in the order of [`Item`], and of what they
-//! leave.
+//! The removal of the entries and slots that builds have not used lately, in [`Item`] order, and what they leave.
 //!
 //! A hit sets the mtime of the entry and of the `.reads` file of the key. A compile that takes a slot sets the mtime
 //! of its lock, so an mtime is the last use. An entry or a part of a slot is renamed out of reach before it is deleted,
@@ -64,9 +63,8 @@ const FREE_PERCENT: u64 = 10;
 
 /// The age in seconds at which a staging directory or another leftover counts as left by a killed process.
 ///
-/// A compile never locks a slot that long, so gc measures an older slot without its lock. Eviction does not wait for
-/// an age, because gc takes the lock of a slot before it removes it. A hit on an entry that gc removes compiles as on a
-/// miss.
+/// A compile never locks a slot that long, so gc measures an older slot without its lock. Eviction does not wait for an
+/// age, because gc locks a slot before it removes it. A hit on an entry that gc removes compiles as on a miss.
 const ABANDONED_AGE: u64 = 3600;
 
 /// The age in seconds under which an entry that no build has hit is not removed before what builds used.
@@ -126,12 +124,10 @@ pub struct Collected {
     pub next: u64,
 }
 
-/// Runs gc on `store` with the constants of this module, after any other run that owns the lock, and logs and
-/// describes it.
+/// Runs gc on `store` with this module's constants, after any run that owns the lock, and logs and describes it.
 ///
 /// Where `all`, it removes every entry and slot that a compile does not lock, and every memo and marker, whatever their
-/// age and the cap. It still leaves the staging of a running build alone, and the lock files and the log follow their
-/// age.
+/// age and the cap. It still spares the staging of a running build, and the lock files and the log follow their age.
 pub fn run(store: &Path, all: bool, wait: bool) -> String {
     let lock = fs::create_dir_all(store).and_then(|()| fs::File::create(store.join("gc.lock")));
     let taken = lock.and_then(|lock| match lock.try_lock() {
@@ -333,8 +329,7 @@ struct Item {
     spent: bool,
 }
 
-/// Removes what `store` has not used since `cut`, then the entries and slots in the order of [`Item`] while it is near
-/// `cap`.
+/// Removes what `store` has not used since `cut`, then entries and slots in [`Item`] order while it is near `cap`.
 ///
 /// Near means within [`MARGIN_PERCENT`] of the cap. `space` gives the total size and the free space of the filesystem,
 /// and gc also removes the least recently used while less than [`FREE_PERCENT`] and that margin are free. A slot that
@@ -578,8 +573,7 @@ pub fn collect(
     collected
 }
 
-/// Whether no build has hit an entry of these birth and modification times since it was stored over [`UNHIT_AGE`]
-/// before `now`.
+/// Whether an entry with these birth and modification times was stored over [`UNHIT_AGE`] before `now` and never hit.
 ///
 /// A hit sets the mtime, which staging leaves within a second of the birth time. Where the filesystem reports no birth
 /// time, no entry is spent, so the order is that of the last use alone.

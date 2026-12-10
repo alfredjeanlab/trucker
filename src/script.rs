@@ -8,9 +8,8 @@
 //! leaves the script to run uncached in cargo's environment. A symlink of OUT_DIR is stored in the entry's `links`,
 //! where [`Run::link`] allows it.
 //!
-//! A run that bakes the path of the target directory into a binary, as a vendored C library does, runs once more with
-//! OUT_DIR at a path of the store. Markers in `out/` keep that decision for its key and its package, as AGENTS.md
-//! describes.
+//! A run that bakes the target directory's path into a binary, as a vendored C library does, runs again with OUT_DIR at
+//! a path of the store. Markers in `out/` keep that decision for its key and package, as AGENTS.md describes.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -580,8 +579,7 @@ impl Run {
 
     /// The unkeyed variables that the script's `stdout` names in `rerun-if-env-changed`.
     ///
-    /// Fails where `stdout` names a file in `rerun-if-changed` outside CARGO_HOME and OUT_DIR, because an entry does
-    /// not cover it.
+    /// Fails where `rerun-if-changed` names a file outside CARGO_HOME and OUT_DIR, because an entry does not cover it.
     fn reads(&self, stdout: &str) -> Result<String, &'static str> {
         let mut reads = Vec::new();
         for line in stdout.lines() {
@@ -647,8 +645,8 @@ impl Run {
         stored
     }
 
-    /// Duplicates each file of OUT_DIR into `cloned`, except a file that contains the target directory's path, and
-    /// returns the lines of `links` for its symlinks.
+    /// Duplicates each file of OUT_DIR into `cloned`, except a file that contains the target directory's path,
+    /// and returns the lines of `links` for its symlinks.
     ///
     /// Such a file is written into `rewritten` through the placeholders. Fails where it is not UTF-8, or where OUT_DIR
     /// contains a symlink that [`Run::link`] refuses.
@@ -714,8 +712,8 @@ impl Run {
 
     /// Writes the symlinks that the lines of `links` describe into `at`, and returns those that name an absolute path.
     ///
-    /// A target is written as it reads from the place of its link in OUT_DIR, into which `at` may yet be renamed. A
-    /// `relative` link gets the path that [`relative`] finds, or the absolute path where it finds none.
+    /// A target is written as it reads from the place of its link in OUT_DIR, into which `at` may yet be renamed.
+    /// A `relative` link gets the path that [`relative`] finds, or the absolute path where it finds none.
     #[cfg(unix)]
     fn make_links(
         &self,

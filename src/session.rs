@@ -32,8 +32,7 @@ const SLOT: &str = "slot";
 /// It stays with the slot between compiles.
 pub const LIBRARIES: &str = ".trucker-libraries";
 
-/// The variable that gives the linker and the two paths to this program when it runs as the linker of a carried
-/// compile.
+/// The variable that gives the linker and both paths to this program when it runs as a carried compile's linker.
 const LINKER: &str = "TRUCKER_LINKER";
 
 /// The last value of the codegen option `name` in `args`, empty where it has none.
@@ -355,9 +354,8 @@ impl Slot {
     /// Whether the slot hard-links its libraries rather than cloning them.
     ///
     /// Linux and a filesystem that cannot clone link them. A clone on Linux does not share the page cache of its
-    /// library, so the link of a large binary would read every new library from disk again. On macOS the slot clones
-    /// them, because a hard link sets the ctime of the library, which drops its memo. Only [`link_remembered`] on Linux
-    /// recovers it.
+    /// source, so the link of a large binary would reread every new library from disk. On macOS they are cloned,
+    /// because a hard link sets a library's ctime and so drops its memo. Only [`link_remembered`] on Linux recovers it.
     fn links_libraries(&self) -> bool {
         cfg!(target_os = "linux") || self.files == Files::Links
     }
@@ -491,8 +489,7 @@ impl Slot {
         self.pool.join(format!("{}.session", self.number))
     }
 
-    /// Replaces the snapshot of the pool with a duplicate of `session` from the worktree, and adds its size to
-    /// `gc.added`.
+    /// Replaces the pool's snapshot with a duplicate of `session` from the worktree, and adds its size to `gc.added`.
     ///
     /// The snapshot is staged and renamed into place, so a killed process does not leave a partial one. Only the
     /// process that locks the slot writes or reads it.
@@ -557,8 +554,8 @@ impl Slot {
         rewritten
     }
 
-    /// The variables of this process whose values name a path of the worktree, rewritten by [`Slot::rewrite`], and
-    /// the one that [`link`] reads.
+    /// The variables of this process whose values name a path of the worktree, rewritten by [`Slot::rewrite`],
+    /// and the one that [`link`] reads.
     pub fn environment(&self, args: &[String]) -> Vec<(OsString, String)> {
         let variables =
             env::vars_os().filter_map(|(name, value)| Some((name, value.into_string().ok()?)));
@@ -570,8 +567,8 @@ impl Slot {
         environment
     }
 
-    /// Records `compile` as the time of a cold compile of the crate where this one started without a session, and
-    /// else of a carried one.
+    /// Records `compile` as the time of a cold compile of the crate where this one started without a session,
+    /// and else of a carried one.
     ///
     /// [`Slot::take`] waits for a busy slot with a session for as long as the one saves on the other.
     pub fn time(&self, compile: Duration) {
@@ -611,8 +608,7 @@ impl Slot {
         Ok(())
     }
 
-    /// Whether the dep-info of `unit` records a variable whose value names the slot, which predicts that an output
-    /// names it too.
+    /// Whether `unit`'s dep-info records a variable that names the slot, which predicts that an output names it too.
     ///
     /// `env!("CARGO_MANIFEST_DIR")` reads such a variable.
     pub fn reads_itself(&self, unit: &Unit) -> bool {
@@ -693,8 +689,8 @@ fn link_remembered(library: &Path, copy: &Path, memos: &Path) -> io::Result<()> 
 
 /// Reads `files` on threads of their own while rustc runs, so that rustc and the link find them in the page cache.
 ///
-/// AGENTS.md says why a restored library or session is not in the page cache. The threads only read, and end with the
-/// process.
+/// A library or session that trucker clones or copies does not share the page cache of its source. The threads only
+/// read, and end with the process.
 fn read_ahead(files: Vec<PathBuf>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -723,8 +719,7 @@ fn read_through(path: &Path, buffer: &mut [u8]) {
     }
 }
 
-/// The variable that names the files to read, one per line, when this program runs as the reader that [`read_later`]
-/// starts.
+/// The variable that names the files to read, one per line, when this program runs as the reader of [`read_later`].
 const READER: &str = "TRUCKER_READ";
 
 /// Starts this program in the background to read the libraries that a hit restored for `unit`, where the store in
@@ -854,8 +849,8 @@ fn wait(pool: &Path, warm: &[usize], patience: Duration) -> Option<(usize, fs::F
 
 /// The lock of the slot `number` in `pool`, or `Some(None)` where another process has locked it.
 ///
-/// A lock file that gc removed after it was opened counts as busy, because another process may lock its successor. It
-/// is `None` where the lock file cannot be opened or locked.
+/// A lock file that gc removed after it was opened counts as busy, because another process may lock its successor.
+/// It is `None` where the lock file cannot be opened or locked.
 fn lock(pool: &Path, number: usize) -> Option<Option<fs::File>> {
     let path = pool.join(format!("{number}.lock"));
     let file = fs::File::create(&path).ok()?;
@@ -916,8 +911,7 @@ fn listing(session: &Path) -> io::Result<(String, SystemTime)> {
     Ok((lines.join("\n"), latest))
 }
 
-/// Removes the sessions of a crate in a worktree under an exclusive lock of the lock file of each, as rustc deletes a
-/// session.
+/// Removes the sessions of a crate in a worktree under exclusive locks of their lock files, as rustc deletes a session.
 ///
 /// Another slot may have recorded one of them. Fails where [`Slot::restore`] is cloning one.
 pub fn remove_sessions(sessions: &Path) -> io::Result<()> {

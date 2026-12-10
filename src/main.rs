@@ -4,8 +4,7 @@
 //! later build. A key is as sound as cargo's own rebuild checks, which miss a file or variable that a proc macro or
 //! build script reads without declaring it. A key also covers the files of the package of an own crate. An invocation
 //! whose outputs cannot be predicted from a key runs rustc uncached, and one by a rustc older than 1.100 runs it
-//! untouched. The wrapper also stands in for each third-party build script that it compiles, and replays the runs of
-//! the script.
+//! untouched. The wrapper also stands in for each third-party build script that it compiles, and replays its runs.
 
 mod duplicates;
 mod gc;
@@ -80,8 +79,7 @@ fn main() {
 
 /// Whether `word` can name the rustc that cargo passes, as a path or as a program on `PATH`.
 ///
-/// Any other word is a mistyped subcommand, such as `trucker status`, which would otherwise run as a rustc that cannot
-/// be found.
+/// Any other word is a mistyped subcommand, such as `trucker status`, which would otherwise run as a missing rustc.
 fn is_program(word: &str) -> bool {
     let on_path = |directory: PathBuf| {
         let program = directory.join(word);
@@ -133,8 +131,8 @@ const STORE_VARIABLE: &str = "TRUCKER_STORE";
 
 /// The store, and the variable or the directory that placed it.
 ///
-/// A relative value of [`STORE_VARIABLE`] is refused, because cargo runs rustc in the directory of each package, so
-/// every package would keep a store of its own.
+/// A relative value of [`STORE_VARIABLE`] is refused, because cargo runs rustc in the directory of each package,
+/// so every package would keep a store of its own.
 fn located() -> Result<(PathBuf, &'static str), String> {
     placed(|name| env::var_os(name), cache_home)
 }
@@ -448,8 +446,7 @@ fn cached(
 struct Compiled {
     code: Option<i32>,
     stderr: Vec<u8>,
-    /// The lines after the dep-info notification of a compile in a slot whose dep-info reads a variable that names the
-    /// slot.
+    /// The lines after the dep-info notification of a carried compile that reads a variable that names the slot.
     ///
     /// Such a crate is likely to be compiled again. Its hash differs from that of the compile that stands, so cargo
     /// must not start a dependent from the metadata of the slot. It is `None` where nothing was withheld.
@@ -519,8 +516,7 @@ fn forward(
 
 /// Whether `line` is rustc's notification that the output of the kind `emit` is written.
 ///
-/// rustc writes the dep-info before the metadata, and cargo starts the dependents of a library at the notification of
-/// its metadata.
+/// rustc writes the dep-info before the metadata, and cargo starts a library's dependents once it sees the metadata.
 fn is_notification(line: &[u8], emit: &str) -> bool {
     let line = String::from_utf8_lossy(line);
     line.starts_with('{')
@@ -528,8 +524,7 @@ fn is_notification(line: &[u8], emit: &str) -> bool {
         && line.contains(&format!("\"emit\":\"{emit}\""))
 }
 
-/// Fails the compile of `unit` in a slot whose output names the slot, after cargo was told that its metadata was
-/// written.
+/// Fails the compile of `unit` in a slot whose output names the slot, after cargo was notified of its metadata.
 ///
 /// A dependent may already have started from that metadata, and a compile in the worktree would give its library
 /// another hash. So the outputs are removed instead, and cargo compiles the crate and then its dependents in the next

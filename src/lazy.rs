@@ -2,8 +2,8 @@
 //!
 //! A rebuild of an own crate records a candidate instead of storing its outputs. So an edit pays for neither the scan
 //! for baked paths nor the clones, and the store does not grow with it. The record contains the hash and mode of each
-//! output. A miss of the entry clones the outputs into staging, or copies them where the store cannot clone. It
-//! promotes the clones only where each has the recorded hash and mode and the scan for baked paths passes.
+//! output. A miss of the entry clones the outputs into staging, or copies them where the store cannot clone.
+//! It promotes the clones only where each has the recorded hash and mode and the scan for baked paths passes.
 //!
 //! The clone is checked and not the output, because no other process writes the clone while cargo, a linker or an
 //! editor may still change the output. Timestamps and links do not decide anything, because cargo sets back the mtime
@@ -38,8 +38,8 @@ fn path_of(entries: &Path, key: &str, out_dir: &Path) -> PathBuf {
     entries.join(format!("{key}.cand")).join(&hash[..16])
 }
 
-/// The hex hash of each of `paths` in order, and whether any of them contains the bytes of one of `texts`, as
-/// [`scan`] finds them.
+/// The hex hash of each of `paths` in order, and whether any of them contains the bytes of one of `texts`,
+/// as [`scan`] finds them.
 pub fn digests(paths: &[PathBuf], texts: &[&str]) -> Option<(Vec<String>, bool)> {
     let (hashes, found) = scan(paths, texts)?;
     Some((Vec::from_iter(hashes.iter().map(|hash| hash.to_hex().to_string())), found))

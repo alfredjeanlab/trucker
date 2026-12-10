@@ -17,9 +17,8 @@
     throughput [project]... worktrees building at once, from bench/throughput
     throughput-readme [project]...  the README's table of bench/throughput
 
-A ratio compares a tool with plain cargo of the pass that measured the tool's row. Directories joined by `+`, as in
-`a+b,c`, are one pass, whose later directory replaces rows of the earlier. `--trucker` names the build of trucker in
-the tables.
+A ratio compares a tool with plain cargo of the pass that measured its row. Directories joined by `+`, as in `a+b,c`,
+are one pass, whose later directory replaces rows of the earlier. `--trucker` names the build of trucker in the tables.
 """
 
 import json
@@ -330,8 +329,7 @@ def runs(dirs, fs, names, tool="trucker"):
 
 
 def sentinels(dirs):
-    """The records of bench/sentinel, from sentinels.jsonl, as one row per sentinel and then the builds of every
-    sentinel.
+    """The records of bench/sentinel from sentinels.jsonl, as a row per sentinel and then the builds of every sentinel.
 
     A row gives the times of trucker and plain cargo, the reasons of trucker's passthroughs and the verdict."""
     records = defaultdict(list)
@@ -586,18 +584,25 @@ readme_projects = {
 # The projects whose range of ratios the comparison matrix gives.
 matrix_projects = ("ripgrep", "cargo", "rust", "zed")
 readme_scenarios = {
-    "1b": ("Fresh worktree, warm cache",
-           "A new git worktree of the same commit builds, with the cache warm from the cold build of another worktree."),
-    "2a": ("First edit of the deepest crate",
-           "The new worktree appends an unused function to the crate that every other own crate depends on, and builds."),
-    "2c": ("First edit of a leaf crate",
-           "The new worktree appends an unused function to the binary crate, which nothing depends on, and builds."),
-    "disk": ("Disk use by four worktrees",
-             "The filesystem's used space, by `df`, after one cold build and three new worktrees."),
-    "1a": ("Cold build",
-           "One worktree builds with an empty target and an empty cache. mr-boxington turns off cargo's incremental compilation, so its cold build "
-           "writes less and its first edits recompile more."),
+    "1b": "Fresh worktree, warm cache",
+    "2a": "First edit of the deepest crate",
+    "2c": "First edit of a leaf crate",
+    "disk": "Disk use by four worktrees",
+    "1a": "Cold build",
 }
+
+
+def readme_sentence(title):
+    """The paragraph under the heading `title` in the README, which people write and the script only copies."""
+    lines = (Path(__file__).resolve().parent.parent / "README.md").read_text().split("\n")
+    if f"### {title}" not in lines:
+        return ""
+    paragraph = []
+    for line in lines[lines.index(f"### {title}") + 2:]:
+        if not line:
+            break
+        paragraph.append(line)
+    return "\n".join(paragraph)
 
 
 def readme_value(results, fs, project, tool, step):
@@ -621,8 +626,8 @@ def readme(results, fs):
     Plain cargo's column is in italics, and the lowest value of a row in bold."""
     fmt = lambda step, v: "—" if v is None else (size(v) if step == "disk" else seconds(v))
     value = lambda p, t, s: readme_value(results, fs, p, t, s)
-    for step, (title, sentence) in readme_scenarios.items():
-        print(f"### {title}\n\n{sentence}\n")
+    for step, title in readme_scenarios.items():
+        print(f"### {title}\n\n{readme_sentence(title)}\n")
         # A shared target has no cold build of its own, so the cold build leaves out its column.
         tools_ = {t: n for t, n in readme_tools.items() if not (step == "1a" and t == "shared")}
         print("| Project | " + " | ".join(tools_.values()) + " |")

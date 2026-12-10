@@ -81,13 +81,12 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     argument, enters by its contents, because rustc leaves it out of its dep-info. As for cargo, a key does not cover
     what a proc macro or build script reads without declaring it, such as a variable, a database, or a file outside
     the walks that [Own crates](#own-crates) describes.
-  - `store.rs` owns the entries. An entry is staged in a directory of its own and renamed into place, so a reader
-    finds it whole or missing. A miss compiles under the lock of the entry that its inputs select, so a process with
-    other sources never waits. A probe finds out once per store whether its filesystem clones, and a copy is renamed
-    into place only once its blake3 hash matches. A store on another filesystem than the target directory leaves every
-    crate uncached and says so once per build. Memos and locks lie in 256 shards named by the first two digits of their
-    hash, because a store holds millions of them, and some filesystems list or search a flat directory of that many
-    names slowly.
+  - `store.rs` owns the entries. An entry is staged in a directory of its own and renamed into place, so a reader finds
+    it whole or missing. A miss compiles under the lock of the entry that its inputs select, so a process with other
+    sources never waits. A probe finds out once per store whether its filesystem clones, and a copy is renamed into
+    place only once its blake3 hash matches. A store on another filesystem than the target directory leaves every crate
+    uncached and says so once per build. Memos and locks lie in 256 shards named by the first two digits of their hash,
+    because a store holds millions of them, and some filesystems list or search a flat directory of them slowly.
   - `lazy.rs` records a rebuilt own crate as a candidate, which a later miss promotes into an entry.
   - `session.rs` carries the incremental sessions of own crates between worktrees through slots.
   - `script.rs` is the stand-in that cargo runs in place of a third-party build script, which replays a stored run.
@@ -105,8 +104,7 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     counts nothing, and one that only the store holds counts once. APFS reports clone counts, and FIEMAP reports
     shared extents on XFS and btrfs.
   - `duplicates.rs` is the report of `trucker missed --duplicates`, the compiles that workspaces repeat for other
-    features or versions. It reads the record of every entry rather than the log, so the ranking of causes leaves it
-    to the flag.
+    features or versions. It reads each entry's record, not the log, so the ranking of causes leaves it to the flag.
   - `missed.rs` writes the note that follows a stored miss in the log. It names each part of the key that differs from
     the last stored compile of the crate with the same normalized arguments, whose digests a memo under `hashes` keeps.
     A key keeps the values of its parts, so a hit hashes nothing more. A tree that differs is compared file by file with
@@ -138,28 +136,24 @@ change for Windows never changes the Unix build.
 An own crate is stored only where every file that rustc read can be hashed, and no source of the worktree changed
 during the compile or in the second before it. An output that contains the path of its worktree is not stored either.
 
-A proc macro may read a file without declaring it, as sqlx reads `.sqlx`. So an own crate that can load a proc macro is
-also selected by the files of its package, the hidden files of its workspace root, and the directories of its declared
-files. The walks skip what version control, editors and tools own, and any nested worktree, package or target
-directory.
+A proc macro may read an undeclared file, as sqlx reads `.sqlx`. So an own crate that can load a proc macro is also
+selected by its package's files, the hidden files of its workspace root, and the directories of its declared files.
+The walks skip what version control, editors and tools own, and any nested worktree, package or target directory.
 
 An own crate whose proc macros are all on `TRUSTED` in `unit.rs` is not walked, because those macros read no file.
 
   - A macro is trusted by its crate name, and only where its dep-info names sources of crates.io alone. A path or git
     dependency of the same name keeps the walk.
-  - The key of a crate that skips the walk names the list, so an entry is never found under another list or by a crate
-    that walks.
+  - The key of a crate that skips the walk names the list, so its entry never matches another list or a walking crate.
   - A macro joins the list only once its source is seen to read no file, through `std::fs`, `include_str!` or a path
     from a variable.
 
-  - A target directory is the build's own, the `target` of the package, which cargo leaves out of a package too, or a
-    directory that holds `CACHEDIR.TAG` or a profile directory with cargo's lock. cargo tags only a directory that it
-    creates.
+  - A target directory is the build's own, the package's `target`, which cargo leaves out of a package too, or one that
+    holds `CACHEDIR.TAG` or a profile directory with cargo's lock. cargo tags only a directory that it creates.
   - A walk reads only regular files and symlinks. Any other entry, such as a FIFO or socket, counts by its name alone,
     because opening a FIFO blocks and what a reader gets comes from another process.
 
-  - An own crate that loads sqlx-macros compiles uncached unless SQLX_OFFLINE is set, because sqlx otherwise queries a
-    database.
+  - Without SQLX_OFFLINE, an own crate that loads sqlx-macros compiles uncached, because sqlx then queries a database.
   - An own crate built with `-C instrument-coverage` runs as plain rustc would, because a remap breaks the paths that
     cargo-llvm-cov matches.
   - The first compile of a unit in a target directory is stored at once. A rebuild, as after an edit, is stored lazily
@@ -168,8 +162,8 @@ An own crate whose proc macros are all on `TRUSTED` in `unit.rs` is not walked, 
 ### Path dependencies outside the workspace root
 
 cargo hashes the absolute path of a path package outside the workspace root into its `-C metadata` and
-`-C extra-filename`, and both pass into every dependent. Such crates are cached per worktree, because no rewrite shares
-them soundly.
+`-C extra-filename`, and both pass into every dependent. Such crates are cached per worktree, because a rewrite cannot
+share them soundly.
 
   - A `-C metadata` without the path changes the StableCrateId, so symbols, TypeIds and dependents differ from what
     cargo's compile gives. A wrapper cannot prove such a value unique, because cargo hashes inputs that rustc never sees.
@@ -207,8 +201,7 @@ worktree's in the arguments and the environment.
   - Each crate has a pool of slots. A compile locks a free one, preferring the slot that its worktree's session names,
     then the one with the newest session. Where every slot with a session is busy, it waits only as long as a carried
     compile has saved before, and otherwise starts cold.
-  - A compile locks its slot after the lock of its inputs, and takes no lock while it holds a slot, so no wait closes a
-    cycle.
+  - A compile locks its slot after it locks its inputs, and takes no lock while it holds one, so no wait closes a cycle.
   - A worktree starts from a clone or copy of the slot's recorded session, used only where each file still has the
     recorded length and mtime. The pool also keeps a snapshot, which nothing writes in place. A session is shared only
     so, because rustc writes the objects of a session in place.

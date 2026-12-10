@@ -248,8 +248,7 @@ fn copy(source: &Path, destination: &Path, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes the outputs of `unit` and `record` into `staging`, and returns what the crate read that the key does not
-/// cover.
+/// Writes the outputs of `unit` and `record` to `staging`, and returns what the crate read that the key does not cover.
 ///
 /// The hash of each linked output is recorded in [`HASHES`], because a tool that writes the worktree's file in place
 /// changes the store's too. Fails where an output of an own crate contains the path of its worktree or of a separate
@@ -455,8 +454,7 @@ pub fn lock(store: &Path, inputs: &str, name: &str) -> Option<fs::File> {
     }
 }
 
-/// Writes `reads` to [`reads_of`] `key` through a rename, so that a process without a lock never reads it partly
-/// written.
+/// Writes `reads` to [`reads_of`] `key` through a rename, so that a reader without a lock never sees it partly written.
 pub fn write_reads(entries: &Path, key: &str, reads: &str) -> io::Result<()> {
     let path = reads_of(entries, key);
     let staging = path.with_extension(format!("reads.{}", std::process::id()));
@@ -502,17 +500,14 @@ fn remember_restored(entry: &Path, stored: &Path, output: &Path, expected: Optio
     }
 }
 
-/// Restores the outputs of `entry` into the output directory of `unit` and replays to `cargo` the stderr that it
-/// parses.
+/// Restores the outputs of `entry` into `unit`'s output directory and replays to `cargo` the stderr that it parses.
 ///
 /// A file goes through [`Files::restore_file`] under a temporary name, and is renamed into place once it is whole. An
-/// entry with [`HASHES`] contains linked files, so every file is copied and verified whatever the marker of the store
-/// says. A file that fails is removed from the output directory, the entry is evicted, and the restore fails as
-/// `evicted`.
+/// entry with [`HASHES`] contains linked files, so every file is copied and verified whatever the store's marker says.
+/// A failed file is removed from the output directory, the entry is evicted, and the restore fails as `evicted`.
 ///
 /// An output equal to the stored one keeps its mtime. Only an `.rmeta` can be equal, because the caller removes the
-/// other outputs. In the worktree that stored a linked entry, that output is the stored file itself, so it must match
-/// [`HASHES`].
+/// other outputs. In a linked entry's own worktree, that output is the stored file, so it must match [`HASHES`].
 pub fn restore(
     unit: &Unit,
     entry: &Path,

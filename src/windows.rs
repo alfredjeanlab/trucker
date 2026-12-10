@@ -1,9 +1,8 @@
 //! The Windows twins of the Unix system calls that trucker makes, and the stand-ins of what Windows does not support.
 //!
 //! On Windows only third-party crates and the runs of their build scripts are cached. An own crate runs as plain rustc
-//! would, so [`session`] and [`lazy`] never carry a session or record a candidate. A root of a cached crate must be
-//! written in the form that Windows itself gives it, which [`is_canonical`] checks. The scans for baked paths rely on
-//! it.
+//! would, so [`session`] and [`lazy`] never carry a session or record a candidate. A root of a cached crate must take
+//! the form that Windows itself gives it, which [`is_canonical`] checks. The scans for baked paths rely on it.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -242,8 +241,8 @@ pub fn clone(source: &Path, destination: &Path) -> io::Result<()> {
 
 /// Runs `command` and returns its exit code, because Windows cannot replace a process with another.
 ///
-/// Ctrl-C reaches the child through the console, so this process ignores it and waits for the code of the child. It
-/// starts to ignore Ctrl-C only once the child runs, because a child inherits that setting.
+/// Ctrl-C reaches the child through the console, so this process ignores it and waits for the code of the child.
+/// It starts to ignore Ctrl-C only once the child runs, because a child inherits that setting.
 #[allow(unsafe_code)]
 pub fn run(command: &mut Command) -> io::Result<i32> {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -364,8 +363,8 @@ pub fn contains(text: &str, roots: &[&str]) -> bool {
 
 /// The versions of MSVC and of the Windows SDK that are installed, one per line.
 ///
-/// The `cc` crate finds MSVC through Visual Studio rather than PATH, and each update installs a version of its own. So
-/// the key of a build script's run changes with an update.
+/// The `cc` crate finds MSVC through Visual Studio rather than PATH, and each update installs a version of its own.
+/// So the key of a build script's run changes with an update.
 pub fn toolchains() -> String {
     let mut found = Vec::new();
     let roots =

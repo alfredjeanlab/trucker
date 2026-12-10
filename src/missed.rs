@@ -221,7 +221,7 @@ impl<'a> Miss<'a> {
     /// The note that names what differs from the compile that `memos` remembers for the same crate and arguments.
     ///
     /// It is `None` where no compile of them is remembered. A miss whose key equals the remembered one names `sources`
-    /// where its reads select another entry, and `gone` where they select the remembered one, which was then removed.
+    /// where its reads select another entry, and `gone` where they select the remembered one but it was removed.
     pub fn note(&self, stem: &str, memos: &Path) -> Option<String> {
         let earlier = String::from_utf8(unit::recalled(memos, &self.family)?).ok();
         let earlier = Record::parse(&earlier?)?;
@@ -464,10 +464,9 @@ fn owner(subject: &str) -> Option<&str> {
 
 /// The causes of the misses that `notes` describe, as the index of each note's causes.
 ///
-/// A note follows from the latest earlier note of every library that differs, and of each tree of another package that
-/// differs. The trees count because cargo passes the link search directories of a build script to every dependent. A
-/// note is a cause itself where it does not follow from any note, or where it differs in a part that none of those
-/// notes names.
+/// A note follows from the latest earlier note of every library that differs, and of each other package's tree that
+/// differs. The trees count because cargo passes a build script's link search directories to every dependent. A note
+/// is a cause where it does not follow from any note, or where it differs in a part that none of those notes names.
 fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
     let (mut latest, mut by_subject) =
         (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new());

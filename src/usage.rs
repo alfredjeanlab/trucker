@@ -1,14 +1,14 @@
 //! The bytes that the files under a path take on disk, which their removal frees unless other files share them.
 //!
-//! A block that several files share are [`SharedBlocks`] in the [`Usage`] of each, counted once by whoever sums them.
-//!   - A file with several links is a [`Key::Inode`], which stands for as many files as it has links.
-//!   - On APFS, a file that shares all its blocks with clones is a [`Key::Clone`], which stands for as many files as
-//!     its clones.
-//!   - On XFS and btrfs, an extent that FIEMAP flags as shared is a [`Key::Extent`], and the files that
-//!     share it are not known.
+//! Blocks that several files share are [`SharedBlocks`] in the [`Usage`] of each, and a sum of usages counts them once.
+//!   - The blocks of a file with several links have a [`Key::Inode`], and their `file_count` is its number of links.
+//!   - On APFS, the blocks of a file that shares all of them with clones have a [`Key::Clone`], and their `file_count`
+//!     is the clone count that APFS reports.
+//!   - On XFS and btrfs, an extent that FIEMAP flags as shared has a [`Key::Extent`], and its `file_count` is unknown,
+//!     because FIEMAP does not report how many files share it.
 //!
-//! A clone that was partly written shares the rest of its blocks with its source, which only XFS and btrfs report. On
-//! APFS it counts all of its blocks, because the private size of a file can lag behind a write.
+//! A clone that was partly written shares the rest of its blocks with its source, which only XFS and btrfs report.
+//! On APFS it counts all of its blocks, because the private size of a file can lag behind a write.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -200,8 +200,7 @@ mod platform {
         }
     }
 
-    /// The attributes that [`scan`] asks for, which leave out the clone ids because they make a listing about eight
-    /// times slower.
+    /// The attributes that [`scan`] asks for, without the clone ids, which make a listing about eight times slower.
     fn scanned() -> libc::attrlist {
         libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,

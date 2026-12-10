@@ -348,8 +348,8 @@ pub fn identity_of(file: &fs::Metadata) -> String {
 
 /// The hash of the file at `path`, remembered in `memos` under its [`identity`].
 ///
-/// A file with the identity of a memo has the contents that were hashed. A file that changes while it is hashed, or
-/// that is not [`settled`], is not remembered.
+/// A file with the identity of a memo has the contents that were hashed. A file that changes while it is hashed,
+/// or that is not [`settled`], is not remembered.
 pub fn remembered_hash(path: &Path, memos: &Path) -> io::Result<blake3::Hash> {
     let start = crate::now() as i64;
     let file = fs::metadata(path)?;
@@ -530,8 +530,7 @@ pub fn hash_tree(
     Ok(())
 }
 
-/// Every entry under `root`, by its path relative to `root`, sorted so that a directory comes right before its own
-/// entries.
+/// Every entry under `root`, by its path relative to `root`, sorted so that a directory precedes its own entries.
 ///
 /// Each level of directories is listed on every core, because the key of every dependent lists the tree, and that of
 /// libwebrtc contains tens of thousands of headers.
@@ -688,9 +687,8 @@ fn memo(directory: &Path, identity: &str) -> PathBuf {
 
 /// The target directory that contains `out_dir` as the output directory of one unit in the layout of cargo.
 ///
-/// Where cargo was given `--target`, a directory named after `triple` lies above the profile's. An output directory
-/// of another layout belongs to the nearest ancestor that cargo tagged, and cargo tags only a directory that it
-/// created.
+/// With `--target`, cargo puts a directory named after `triple` above the profile's. An output directory of another
+/// layout belongs to the nearest ancestor that cargo tagged, and cargo tags only a directory that it created.
 pub fn target_directory<'a>(out_dir: &'a Path, triple: Option<&str>) -> Option<&'a Path> {
     let mut ancestors = out_dir.ancestors();
     if ancestors.nth(3).and_then(Path::file_name).is_some_and(|name| name == "build") {
@@ -859,8 +857,8 @@ impl Unit {
 
     /// The paths of the proc macros that rustc may load for this crate, from its externs and search directories.
     ///
-    /// cargo names the directory of each crate that the externs depend on, so a macro that a dependency re-exports, as
-    /// `sqlx` does `sqlx-macros`, is found too.
+    /// cargo names the directory of each crate that the externs depend on, so a macro that a dependency re-exports,
+    /// as `sqlx` does `sqlx-macros`, is found too.
     fn proc_macros(&self) -> Vec<&PathBuf> {
         let found = self.searched().iter().filter_map(|entries| entries.as_ref().ok()).flatten();
         let libraries = self.externs.iter().chain(found);
@@ -1145,8 +1143,8 @@ impl Unit {
 
     /// The flags that name paths in spans, panics, debug info and links, which the key covers.
     ///
-    /// A file under the target directory, such as a generated source of a build script, is named from `target/`. A
-    /// source of an own crate is named relative to its worktree.
+    /// A file under the target directory, such as a generated source of a build script, is named from `target/`.
+    /// A source of an own crate is named relative to its worktree.
     pub fn remap(&self) -> Vec<String> {
         let worktree =
             self.roots.worktree.as_ref().map(|root| format!("--remap-path-prefix={root}/="));
@@ -1388,8 +1386,8 @@ impl Unit {
     /// Rewrites dep-info through the placeholders, and lists what the crate read that the key does not cover.
     ///
     /// The list names every unkeyed environment variable and every file under OUT_DIR or the worktree, by its path
-    /// resolved against the working directory. Returns `None` where the crate read a path with a control character, or
-    /// a file elsewhere outside CARGO_HOME and the hashed trees, because an entry cannot cover it.
+    /// resolved against the working directory. Returns `None` where the crate read a path with a control character,
+    /// or a file elsewhere outside CARGO_HOME and the hashed trees, because an entry cannot cover it.
     pub fn portable_dep_info(&self, dep_info: &str) -> Option<(String, String)> {
         // A directory is spelled as each path of the dep-info is, through `lexical`, because cargo joins the directory
         // of a unit with `/` on Windows.

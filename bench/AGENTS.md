@@ -1,8 +1,7 @@
 # bench
 
-[README.md](README.md) indexes the runs and gives the sentinel verdicts. This file says how to run the bench and
-how to change it. The header of each script gives its usage, its variables and its method, which this file does not
-repeat.
+[README.md](README.md) indexes the runs and gives the sentinel verdicts. This file says how to run the bench and how to
+change it. The header of each script gives its usage, variables and method, which this file does not repeat.
 
 ## Scripts
 
@@ -30,8 +29,8 @@ the commands of every stage. The stages are these:
 
 The conventions are these:
 
-  - Each tool is compared with the plain cargo of its own pass, which `report.py` reads from the same directory, or
-    from the directories joined to it by `+`. A rerun of a tool runs plain cargo again beside it.
+  - Each tool is compared with the plain cargo of its own pass, which `report.py` reads from the same directory,
+    or from the directories joined to it by `+`. A rerun of a tool runs plain cargo again beside it.
   - A stage starts on a quiet machine. The preflight waits until the load is below 1 and no cargo, rustc or cache runs,
     removes what an earlier stage left under `<fs>`, drops the page cache and checks the free disk. `BENCH_HOLD` names
     the line of `~/ledger` that holds the cores between the invocations of a driver.

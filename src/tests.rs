@@ -2265,8 +2265,7 @@ fn own_crate_whose_proc_macros_are_trusted_and_from_crates_io_is_not_selected_by
     assert_eq!(build("f", "libpm-1", &pm, "w"), ("miss".into(), None, None));
 }
 
-/// Leaves a socket `name` in `directory`, which a forked child binds, because the path of a fixture may be too long
-/// for a bind.
+/// Leaves a socket `name` in `directory`, which a forked child binds, because a fixture's path may be too long to bind.
 #[allow(unsafe_code)]
 fn socket(directory: &Path, name: &str) {
     use std::os::unix::ffi::OsStrExt;
@@ -2908,8 +2907,7 @@ fn pool_session(pool: &Path, number: &str) -> PathBuf {
 
 /// Waits until the slot `number` of `pool` is free, which a child that another test forks locks until it runs exec.
 ///
-/// A child that forks while this process locks the slot to look shares that lock, so the lock is then left alone for a
-/// while.
+/// A child that forks while this process locks the slot shares that lock, so the wait sleeps until the child runs exec.
 fn free(pool: &Path, number: usize) {
     while session::choose(pool, vec![number]).is_none_or(|(taken, _)| taken != number) {}
     thread::sleep(Duration::from_millis(50));
@@ -2917,8 +2915,7 @@ fn free(pool: &Path, number: usize) {
 
 /// Takes the slot at `path` for `unit` once it is [`free`].
 ///
-/// It keeps every other slot that it takes meanwhile locked, because the next take prefers a slot that the worktree
-/// records.
+/// It keeps every other slot that it takes meanwhile locked, because the next take prefers the worktree's slot.
 fn take(unit: &Unit, args: &[String], store: &Path, files: Files, path: &Path) -> session::Slot {
     let number = path.file_stem().and_then(|stem| stem.to_str()?.parse().ok()).unwrap();
     free(path.parent().unwrap(), number);

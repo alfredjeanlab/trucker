@@ -136,7 +136,7 @@ The new worktree appends an unused function to the crate that every other own cr
 
 ### First edit of a leaf crate
 
-The new worktree appends an unused function to the binary crate, which nothing depends on, and builds.
+The new worktree appends an unused function to a binary crate and builds.
 
 | Project | cargo | trucker | [kache] | [mr-boxington] | [shared `target/`][shared] | [sccache] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
