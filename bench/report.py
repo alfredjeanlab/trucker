@@ -301,7 +301,7 @@ def outcomes(dirs, names):
 
 
 def runs(dirs, fs, names, tool="trucker"):
-    """Each run of 1b to 2d of a tool apart, with its time and the disk that it added.
+    """Each run of 1b to 2d of a tool apart, with its time and the disk that the run added.
 
     A cell also counts the compiles that started from a carried session."""
     sessions = {(r["project"], r["step"], r["run"]): r["outcomes"].get("miss session", 0) for r in outcome_records(dirs)}

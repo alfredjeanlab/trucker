@@ -75,7 +75,7 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
     matches!((information(a, true), information(b, true)), (Some(a), Some(b)) if a.0 == b.0)
 }
 
-/// The change time of `path` itself in seconds since 1970, which a copy does not carry over from its source.
+/// Reads the change time of `path` itself in seconds since 1970, which a copy does not carry over from its source.
 #[allow(unsafe_code)]
 pub fn change_time(path: &Path) -> Option<u64> {
     let file = attributes(path, FILE_READ_ATTRIBUTES, false).ok()?;
@@ -252,7 +252,7 @@ pub fn run(command: &mut Command) -> io::Result<i32> {
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
-/// The process ID of the parent of this process, or 0 where it cannot be found.
+/// Asks Windows for the process ID of this process's parent, or 0 where the parent cannot be found.
 #[allow(unsafe_code)]
 pub fn parent_id() -> u32 {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -297,7 +297,7 @@ pub fn space(path: &Path) -> (u64, u64) {
     if status == 0 { (0, 0) } else { (total, available) }
 }
 
-/// The short (8.3) spelling of `root`, where its volume gives it one that differs.
+/// Converts `root` into its short (8.3) form, where the volume gives a short name that differs.
 #[allow(unsafe_code)]
 fn short_name(root: &str) -> Option<String> {
     let long = wide(Path::new(root));
@@ -311,8 +311,7 @@ fn short_name(root: &str) -> Option<String> {
     (written != 0 && !short.eq_ignore_ascii_case(root)).then_some(short)
 }
 
-/// Whether `root`, which ends in `\`, is written in the form that Windows gives it once it resolves every link and
-/// drive mapping.
+/// Whether `root`, which ends in `\`, is in the form that Windows gives after resolving every link and drive mapping.
 ///
 /// It must be a local path of a drive letter, in ASCII without a space, `/` or quote, and at most [`LONGEST_ROOT`]
 /// long. Any other spelling runs uncached, as that of a `subst` or network drive, a short name or another case does.
@@ -361,7 +360,7 @@ pub fn contains(text: &str, roots: &[&str]) -> bool {
     scan(roots).contains(text.as_bytes())
 }
 
-/// The versions of MSVC and of the Windows SDK that are installed, one per line.
+/// Lists the versions of MSVC and of the Windows SDK that are installed, one per line.
 ///
 /// The `cc` crate finds MSVC through Visual Studio rather than PATH, and each update installs a version of its own.
 /// So the key of a build script's run changes with an update.

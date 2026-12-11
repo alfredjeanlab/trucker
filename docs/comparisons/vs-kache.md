@@ -60,7 +60,7 @@ They were measured on Linux and XFS with Rust 1.100.0 in the dev profile.
 Each figure is the mean of three runs.
 Plain cargo, trucker 71d65a6 and kache ran in one pass.
 Plain cargo has no cache, so its fresh worktree is a cold build.
-kache uses only its local store (`KACHE_LOCAL_ONLY=1`) and the daemon that it starts itself.
+kache uses only its local store (`KACHE_LOCAL_ONLY=1`) and the daemon that kache starts itself.
 `kache init` was not run.
 
 **ripgrep.**

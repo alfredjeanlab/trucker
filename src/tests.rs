@@ -87,7 +87,7 @@ impl Fixture {
         Unit::model(args, self.cargo_home.clone(), None, None)
     }
 
-    /// The unit of `foo` in `target` after a build script wrote `read` and `unread` into its OUT_DIR.
+    /// Writes `read` and `unread` into the OUT_DIR of `foo` in `target`, and returns its unit and dep-info.
     fn generated(&self, target: &Path, read: &str, unread: &str) -> (Unit, String) {
         let out_dir = target.join("debug/build/foo/run/out");
         fs::create_dir_all(&out_dir).unwrap();
@@ -124,7 +124,7 @@ impl Fixture {
         self.unit(args).unwrap().key(&self.rustc, args, &store, env::vars_os()).unwrap().hex
     }
 
-    /// A run of the build script `body` in a worktree, with `variables` added, and its OUT_DIR.
+    /// Runs the build script `body` in a worktree with `variables` added, and returns the run and its OUT_DIR.
     ///
     /// The real script is `build_script_build.real` next to OUT_DIR, and each run appends to `runs` there.
     fn script(&self, name: &str, body: &str, variables: &[(&str, &str)]) -> (Run, PathBuf) {
@@ -151,8 +151,8 @@ impl Fixture {
 
 /// Writes the executable script `text` at `path` through `cp`.
 ///
-/// Linux refuses to run a file that a process has open for writing. A child that another test forks has it open until
-/// it runs exec, so no test process opens `path` for writing.
+/// Linux refuses to run a file that a process has open for writing. A child that another test forks has the file open
+/// until the child runs exec, so no test process opens `path` for writing.
 fn executable(path: &Path, text: &str) {
     let source = path.with_extension("source");
     fs::write(&source, text).unwrap();
@@ -441,7 +441,7 @@ fn store_that_cannot_clone_links_in_and_copies_out_what_its_hash_verifies() {
     assert_eq!((collected.entries, collected.freed), (1, entry.own));
 }
 
-/// The only entry of `foo` in `store`.
+/// Finds the only entry in `store`, which belongs to `foo`.
 fn entry_of(store: &Path) -> PathBuf {
     let mut entries =
         fs::read_dir(store.join("entries")).unwrap().map(|entry| entry.unwrap().path());
@@ -790,7 +790,7 @@ ln -s ../../../../../../../../cargo/registry/src/index/foo-1.0.0 "$OUT_DIR/crate
     assert_eq!(fs::read_to_string(out.join("../runs")).unwrap(), "ran\n");
 }
 
-/// A run of a script that bakes OUT_DIR and CFLAGS into an archive, as a vendored C library does, then runs `extra`.
+/// Runs a script that bakes OUT_DIR and CFLAGS into an archive, as a vendored C library does, then runs `extra`.
 ///
 /// Each run appends its OUT_DIR to `runs` in the fixture.
 fn baking_script(
@@ -1453,9 +1453,9 @@ fn size_variable_replaces_the_cap_unless_it_is_not_a_size() {
     }
 }
 
-/// Takes the lock of `file`, waiting while a child that another test forked still has it.
+/// Locks `file`, waiting while a child that another test forked still has that lock.
 ///
-/// A forked child keeps a copy of each open file until it execs, and with it any lock on that file.
+/// A forked child keeps a copy of each open file, and any lock on that file, until the child execs.
 fn locked(file: &fs::File) {
     let waited = Instant::now();
     while file.try_lock().is_err() {
@@ -1466,7 +1466,7 @@ fn locked(file: &fs::File) {
 
 /// Whether [`gc::trigger`] starts a run in `store` within 10 s.
 ///
-/// A child that another test forks shares the lock of the trigger until it runs exec, so a trigger may find it locked.
+/// A child that another test forks shares the lock of the trigger until its exec, so the trigger may be locked.
 fn triggered(store: &Path) -> bool {
     let waited = Instant::now();
     while waited.elapsed() < Duration::from_secs(10) {
@@ -2295,7 +2295,7 @@ fn socket(directory: &Path, name: &str) {
     assert_eq!(status, 0, "the child bound no socket");
 }
 
-/// The outcomes of [`macro_build`] for the worktrees `names`, or a failure where they take longer than `limit`.
+/// Collects the outcomes of [`macro_build`] in the worktrees `names`, and fails where they take longer than `limit`.
 ///
 /// Every worktree first runs `prepare` on its root.
 fn macro_builds(
@@ -2893,13 +2893,13 @@ fn workspace_build(
     (outcome, out)
 }
 
-/// The pool of slots of `foo` in the store of `fixture`, by its canonical path.
+/// Resolves the canonical path of the pool of slots of `foo` in the store of `fixture`.
 fn pool(fixture: &Fixture) -> PathBuf {
     let slots = fs::canonicalize(fixture.root.join("store/slots")).unwrap();
     fs::read_dir(slots).unwrap().next().unwrap().unwrap().path()
 }
 
-/// The newest session of the worktree that the slot `number` in `pool` recorded.
+/// Reads the session that the slot `number` in `pool` recorded.
 fn pool_session(pool: &Path, number: &str) -> PathBuf {
     let record = fs::read_to_string(pool.join(format!("{number}.source"))).unwrap();
     PathBuf::from(record.lines().next().unwrap())
@@ -2913,9 +2913,9 @@ fn free(pool: &Path, number: usize) {
     thread::sleep(Duration::from_millis(50));
 }
 
-/// Takes the slot at `path` for `unit` once it is [`free`].
+/// Waits until the slot at `path` is [`free`], then locks the slot for `unit`.
 ///
-/// It keeps every other slot that it takes meanwhile locked, because the next take prefers the worktree's slot.
+/// Every other slot that a take locks meanwhile stays locked, because the next take prefers the worktree's slot.
 fn take(unit: &Unit, args: &[String], store: &Path, files: Files, path: &Path) -> session::Slot {
     let number = path.file_stem().and_then(|stem| stem.to_str()?.parse().ok()).unwrap();
     free(path.parent().unwrap(), number);
@@ -3399,9 +3399,9 @@ fn compile_from_a_workspace_below_the_worktree_root_runs_in_a_nested_mirror_and_
     );
 }
 
-/// A fixture whose stand-in bakes its working directory into the rlib after it notifies the metadata.
+/// A fixture whose stand-in bakes the working directory into the rlib after the notification of the metadata.
 ///
-/// It bakes the path as `env!("CARGO_MANIFEST_DIR")` bakes the rewritten manifest directory, and also writes a warning.
+/// The path is baked as `env!("CARGO_MANIFEST_DIR")` bakes the rewritten manifest directory, and a warning is written.
 /// Where `tracked`, the dep-info records the variable before its notification, which is the order that rustc uses.
 fn baking(name: &str, tracked: bool) -> Fixture {
     let bakes =
@@ -3421,7 +3421,7 @@ fn baking(name: &str, tracked: bool) -> Fixture {
     fixture
 }
 
-/// The lines of the stderr that cargo received in `out`, each with the number of times that it came.
+/// Counts how often cargo received each line of stderr in `out`.
 fn cargo_lines(out: &Path) -> BTreeMap<String, usize> {
     let mut lines = BTreeMap::new();
     for line in fs::read_to_string(out.join("cargo")).unwrap().lines() {
@@ -4233,7 +4233,7 @@ fn miss_of_equal_parts_whose_reads_select_another_entry_names_sources() {
     assert_eq!(notes(&store), [format!("note missed foo-abc against {other}: sources")]);
 }
 
-/// A checkout `name` of a workspace whose crate `pycc` has a build script and dependents `d1` and `app`, with the
+/// Checks out a workspace `name` whose crate `pycc` has a build script and dependents `d1` and `app`, and returns the
 /// arguments of each crate's compile.
 ///
 /// The script records a hash of its absolute OUT_DIR in `c.record`, as pycc's build script did. That file lies in the

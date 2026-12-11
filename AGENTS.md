@@ -1,6 +1,6 @@
 # trucker
 
-README.md says what trucker is, how it is used and configured, and where it runs.
+README.md says what trucker is, how to use and configure trucker, and where trucker runs.
 
 Agents may never add anything to README.md.  README.md must only be authored by humans.
 
@@ -38,9 +38,9 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
 ### Doc comments
 
   - The first paragraph is one sentence, and a blank line follows it.
-  - A test has no doc comment, because its name is the sentence. A line comment above it may say what the name
-    cannot, such as the bug that it guards against.
-  - A private item gets no doc where its name and type say it all, and otherwise one sentence. More paragraphs are
+  - A test has no doc comment, because its name is the sentence. A line comment above the test may say what the
+    name cannot, such as the bug that the test guards against.
+  - A private item gets no doc where its name and type say enough, and otherwise one sentence. More paragraphs are
     only for an invariant, a failure, safety or ordering, and the doc is at most 8 lines.
   - A `pub` item gets a one-sentence summary, and more only for errors, invariants or safety, in at most 15 lines.
   - A module's `//!` is at most 12 lines that say what the module is and the rules that span its items. A design
@@ -50,8 +50,8 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
 ### Names
 
   - A name comes from the domain or the type, never from a doc's wording or from how the thing is stored.
-  - A local has a short name where its scope makes it clear. A function or field gets a clear name that does not
-    repeat its context.
+  - A local has a short name where its scope makes the meaning clear. A function or field gets a clear name that does
+    not repeat its context.
   - A participle names only the result of an operation, as `restored` names what a restore returns. A count, flag,
     guard or state is named by the noun of what it contains, never by a past-tense verb.
 
@@ -78,9 +78,9 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     CARGO_HOME and the worktree enter a key through placeholders, so two worktrees of one repository compute the same
     key. What rustc names only in its dep-info, such as a source of an own crate or a file of OUT_DIR, selects among
     the entries of one key. A file that an argument names for rustc or the linker, such as an object in a link
-    argument, enters by its contents, because rustc leaves it out of its dep-info. As for cargo, a key does not cover
-    what a proc macro or build script reads without declaring it, such as a variable, a database, or a file outside
-    the walks that [Own crates](#own-crates) describes.
+    argument, enters by its contents, because rustc leaves the file out of the dep-info. As for cargo, a key does not
+    cover what a proc macro or build script reads without declaring it, such as a variable, a database, or a file
+    outside the walks that [Own crates](#own-crates) describes.
   - `store.rs` owns the entries. An entry is staged in a directory of its own and renamed into place, so a reader finds
     it whole or missing. A miss compiles under the lock of the entry that its inputs select, so a process with other
     sources never waits. A probe finds out once per store whether its filesystem clones, and a copy is renamed into
@@ -104,7 +104,7 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
     counts nothing, and one that only the store holds counts once. APFS reports clone counts, and FIEMAP reports
     shared extents on XFS and btrfs.
   - `duplicates.rs` is the report of `trucker missed --duplicates`, the compiles that workspaces repeat for other
-    features or versions. It reads each entry's record, not the log, so the ranking of causes leaves it to the flag.
+    features or versions. It reads each entry's record rather than the log, and so has a flag of its own.
   - `missed.rs` writes the note that follows a stored miss in the log. It names each part of the key that differs from
     the last stored compile of the crate with the same normalized arguments, whose digests a memo under `hashes` keeps.
     A key keeps the values of its parts, so a hit hashes nothing more. A tree that differs is compared file by file with
@@ -121,8 +121,8 @@ runs the Linux path inside a VM on XFS and ext4, and `tests/windows.sh` runs rea
 
 ### Windows
 
-Each Unix item stays as it is under `#[cfg(unix)]`, and its Windows twin sits beside it under `#[cfg(windows)]`, so a
-change for Windows never changes the Unix build.
+Each Unix item stays unchanged under `#[cfg(unix)]`, and the Windows twin sits beside the item under
+`#[cfg(windows)]`, so a change for Windows never changes the Unix build.
 
   - Windows caches only third-party crates, so it has no slots, carried sessions or candidates.
   - A root that Windows could spell another way, as through a `subst` or network drive, runs as
@@ -137,7 +137,7 @@ An own crate is stored only where every file that rustc read can be hashed, and 
 during the compile or in the second before it. An output that contains the path of its worktree is not stored either.
 
 A proc macro may read an undeclared file, as sqlx reads `.sqlx`. So an own crate that can load a proc macro is also
-selected by its package's files, the hidden files of its workspace root, and the directories of its declared files.
+selected by the files of the package, the hidden files of the workspace root, and the directories of declared files.
 The walks skip what version control, editors and tools own, and any nested worktree, package or target directory.
 
 An own crate whose proc macros are all on `TRUSTED` in `unit.rs` is not walked, because those macros read no file.
@@ -195,13 +195,14 @@ unpacked. Every other link is refused as `passthrough symlink`.
 ### Incremental sessions
 
 rustc reuses a session only where the working directory and the paths in its arguments equal those of the compile that
-wrote it. So the incremental compile of an own crate runs in a slot, a directory of the store whose path replaces the
-worktree's in the arguments and the environment.
+wrote the session. So the incremental compile of an own crate runs in a slot, a directory of the store whose path
+replaces the worktree's in the arguments and the environment.
 
   - Each crate has a pool of slots. A compile locks a free one, preferring the slot that its worktree's session names,
     then the one with the newest session. Where every slot with a session is busy, it waits only as long as a carried
     compile has saved before, and otherwise starts cold.
-  - A compile locks its slot after it locks its inputs, and takes no lock while it holds one, so no wait closes a cycle.
+  - A compile locks a slot only after locking its inputs, and takes no other lock once it has the slot, so no wait
+    closes a cycle.
   - A worktree starts from a clone or copy of the slot's recorded session, used only where each file still has the
     recorded length and mtime. The pool also keeps a snapshot, which nothing writes in place. A session is shared only
     so, because rustc writes the objects of a session in place.

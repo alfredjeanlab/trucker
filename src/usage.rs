@@ -7,7 +7,7 @@
 //!   - On XFS and btrfs, an extent that FIEMAP flags as shared has a [`Key::Extent`], and its `file_count` is unknown,
 //!     because FIEMAP reports only that an extent is shared.
 //!
-//! A clone that was partly written shares the rest of its blocks with its source, which only XFS and btrfs report.
+//! A clone that was partly written shares the rest of its blocks with the source, which only XFS and btrfs report.
 //! On APFS it counts all of its blocks, because the private size of a file can lag behind a write.
 
 use std::fs;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::time::UNIX_EPOCH;
 
-/// What shares a [`SharedBlocks`] with other files, which no two sets of different blocks have.
+/// The identity of a [`SharedBlocks`], which no two sets of different blocks have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Inode(u64),
@@ -68,13 +68,13 @@ impl SharedBlocks {
     /// Whether the files that `owners` counts are all that share the blocks, so that their removal would free them.
     ///
     /// An extent without a file count is shared elsewhere too where only one file is known to use it, because FIEMAP
-    /// flags it as shared. Where two files use it, it counts as theirs alone.
+    /// flags the extent as shared. Where two files use the extent, it counts as theirs alone.
     pub fn freed_by(&self, owners: u64) -> bool {
         self.file_count.map_or(owners >= 2, |count| owners >= count)
     }
 }
 
-/// What [`scan`] tells of a name in a directory.
+/// A name in a directory, as [`scan`] tells of it.
 #[derive(Debug)]
 pub struct Child {
     pub path: PathBuf,
@@ -92,14 +92,14 @@ pub fn scan(directory: &Path) -> Vec<Child> {
     platform::scan(directory)
 }
 
-/// The usage of the file or the files under the directory at `path`, without following a symlink.
+/// Measures the usage of the file or the files under the directory at `path`, without following a symlink.
 pub fn measure(path: &Path) -> Usage {
     let mut usage = Usage::default();
     platform::measure(path, &mut usage);
     usage
 }
 
-/// The bytes that `file` takes on disk, which exceed its length where it is smaller than a block.
+/// Counts the bytes that `file` takes on disk, which exceed its length where `file` is smaller than a block.
 ///
 /// A memo of 32 bytes takes a block of 4 KiB on APFS, ext4 and XFS. A filesystem that keeps a small file in its
 /// metadata, as btrfs does, allocates no block to it, so the length is the least that a file counts.
@@ -109,7 +109,7 @@ pub fn allocated(file: &fs::Metadata) -> u64 {
     file.len().max(file.blocks() * 512)
 }
 
-/// The length of `file`, because NTFS keeps a small file within its record in the master file table.
+/// Counts `file` by its length, because NTFS keeps a small file within its record in the master file table.
 #[cfg(windows)]
 pub fn allocated(file: &fs::Metadata) -> u64 {
     file.len()
@@ -122,7 +122,7 @@ fn children(directory: &Path) -> Vec<PathBuf> {
     )
 }
 
-/// The scan of `directory` from the metadata of each name, where a filesystem cannot list in bulk.
+/// Scans `directory` through the metadata of each name, where a filesystem cannot list in bulk.
 #[cfg(not(target_os = "macos"))]
 fn scan_one_by_one(directory: &Path) -> Vec<Child> {
     let list = |path: PathBuf| {
@@ -172,7 +172,7 @@ mod platform {
     const VREG: u32 = 1;
     const VDIR: u32 = 2;
 
-    /// What one record of the attributes in [`attributes`] says about a file.
+    /// The attributes of a file in one record of [`attributes`].
     struct Record {
         name: Vec<u8>,
         kind: u32,
@@ -239,7 +239,7 @@ mod platform {
         Some((name.strip_suffix(&[0]).unwrap_or(name).to_vec(), u32_at(bytes, 32)?))
     }
 
-    /// The record of [`attributes`] at the start of `bytes`, whose attributes lie in the order of their bits.
+    /// Parses the record of [`attributes`] at the start of `bytes`, whose attributes lie in the order of their bits.
     ///
     /// A directory has no attributes of a file, which the record leaves out rather than packs.
     fn record(bytes: &[u8]) -> Option<Record> {

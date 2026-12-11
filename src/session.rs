@@ -1,13 +1,13 @@
 //! The incremental sessions of own crates, carried between worktrees through a pool of slot directories.
 //!
 //! rustc reuses a session only where the working directory, the remapped prefix and the paths in its arguments equal
-//! those of the compile that wrote it. A carried compile therefore runs in a slot, a directory of the store that
-//! mirrors the worktree and whose path replaces it in the arguments and environment. A worktree without a session for
-//! the slot starts from a clone or copy of the session that the slot recorded, or else from the snapshot of the pool.
-//! It never starts from a hard link. A slot that cannot be set up leaves the compile uncarried.
+//! those of the compile that wrote the session. A carried compile therefore runs in a slot, a directory of the store
+//! that mirrors the worktree and whose path replaces the worktree's in the arguments and environment. A worktree
+//! without a session for the slot starts from a clone or copy of the session that the slot recorded, or else from the
+//! snapshot of the pool. It never starts from a hard link. A slot that cannot be set up leaves the compile uncarried.
 //!
-//! rustc deletes a session under an exclusive lock, and writes into it under a shared one. It also empties a session
-//! that it cannot use, truncates a hard-linked object in place, and checks only that a work product exists. So a
+//! rustc deletes a session under an exclusive lock, and writes into it under a shared one. It also empties an
+//! unusable session, truncates a hard-linked object in place, and checks only that a work product exists. So a
 //! session is taken under a shared lock. It is used only where each file keeps its recorded length and mtime, which is
 //! the bar of the freshness check of cargo. AGENTS.md gives the whole argument.
 
@@ -35,7 +35,7 @@ pub const LIBRARIES: &str = ".trucker-libraries";
 /// The variable that gives the linker and both paths to this program when it runs as a carried compile's linker.
 const LINKER: &str = "TRUCKER_LINKER";
 
-/// The last value of the codegen option `name` in `args`, empty where it has none.
+/// Looks up the last `-C <name>` in `args`, with an empty value where the option has none.
 fn codegen<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let values = args.iter().enumerate().filter_map(|(at, arg)| match arg.as_str() {
         "-C" => args.get(at + 1).map(String::as_str),
@@ -254,10 +254,10 @@ impl Slot {
     /// on disk until the next compile that links. A hard link stays while it is the inode of the library, which a write
     /// in place reaches. `<number>.libraries` in the pool lists each clone with the [`identity`] of its library before
     /// the clone and its own after, and a clone stays only where both match again.
-    /// A library is listed only where its ctime was over a second old before it was read. Otherwise a write in the same
-    /// tick of a coarse clock would leave its identity alone. The file is removed while the libraries change, and the
-    /// libraries are removed where it is missing. A fourth field is left empty, and only a manifest that has it is
-    /// read.
+    /// A library is listed only where its ctime was over a second old before the read. Otherwise a write in the
+    /// same tick of a coarse clock would leave its identity alone. The file is removed while the libraries change, and
+    /// the libraries are removed where the file is missing. A fourth field is left empty, and only a manifest that has
+    /// it is read.
     /// A clone also stays where its remembered hash matches that of its library, as after a new worktree restores the
     /// libraries, because a new clone is read from disk again.
     fn share_libraries(&self, args: &[String]) -> io::Result<Vec<PathBuf>> {
@@ -380,7 +380,7 @@ impl Slot {
     /// The library must still have that identity after the clone, so the clone has the contents that were hashed. A
     /// later worktree then keeps the clone without reading it, which [`Slot::same_contents`] would do from disk. The
     /// clone is remembered although its times are new, because the clone is whole once it returns. Afterwards rustc and
-    /// the linker only read it, and trucker replaces it by a new clone rather than writing it in place.
+    /// the linker only read the clone, and trucker replaces the clone rather than writing in place.
     fn remember_clone(&self, file: &fs::Metadata, library: &Path, copy: &Path) {
         let Some(memos) = self.memos().filter(|_| self.files == Files::Clones) else { return };
         let before = identity_of(file);
@@ -392,7 +392,7 @@ impl Slot {
         }
     }
 
-    /// The directory of the store that contains remembered hashes.
+    /// Locates the directory of the store that contains remembered hashes.
     fn memos(&self) -> Option<PathBuf> {
         self.pool.parent().and_then(Path::parent).map(|store| store.join("hashes"))
     }
@@ -421,8 +421,8 @@ impl Slot {
     ///
     /// Both go through [`Files::duplicate_tree`]. A shared recorded session also becomes the snapshot, which is taken
     /// from the shared copy before rustc runs and links its objects into the output directory. The snapshot belongs to
-    /// trucker, which only ever duplicates it, so it is used without a check. The lock file that rustc requires of a
-    /// session is written last and never shared, so rustc deletes a partial session.
+    /// trucker, which only ever duplicates the snapshot, so a restore uses it without a check. The lock file that
+    /// rustc requires of a session is written last and never shared, so rustc deletes a partial session.
     fn restore(&self) -> io::Result<()> {
         let copy = match self.restore_recorded() {
             Ok(copy) => {
@@ -484,7 +484,7 @@ impl Slot {
         Ok(copy)
     }
 
-    /// The directory of the pool that contains the snapshot of an earlier session of the slot.
+    /// Names the directory of the pool that contains the snapshot of an earlier session of the slot.
     fn snapshot_path(&self) -> PathBuf {
         self.pool.join(format!("{}.session", self.number))
     }
@@ -554,7 +554,7 @@ impl Slot {
         rewritten
     }
 
-    /// The variables of this process whose values name a path of the worktree, rewritten by [`Slot::rewrite`],
+    /// Lists the variables of this process whose values name a path of the worktree, rewritten by [`Slot::rewrite`],
     /// and the one that [`link`] reads.
     pub fn environment(&self, args: &[String]) -> Vec<(OsString, String)> {
         let variables =
@@ -583,8 +583,8 @@ impl Slot {
     /// compiled last.
     ///
     /// [`Slot::restore`] shares it into a worktree that has no session for the slot. Where the pool does not have a
-    /// snapshot, it takes one of this session, and keeps it only where every file still has its recorded length and
-    /// mtime afterwards.
+    /// snapshot, this also snapshots the session, and keeps the snapshot only where every file still has the
+    /// recorded length and mtime afterwards.
     ///
     /// The session is recorded only where each mtime is older than the record, so a later write in the same tick of a
     /// coarse clock cannot leave an mtime alone.
@@ -758,7 +758,7 @@ fn is_library(path: &Path) -> bool {
     path.extension().is_some_and(|kind| ["rlib", "rmeta", "so", "dylib"].iter().any(|k| kind == *k))
 }
 
-/// The marker in `out/` of `store` that keeps the crate compiled with `args` from being carried in any of its pools.
+/// Names the marker in `out/` of `store` that keeps the crate compiled with `args` from being carried in any pool.
 ///
 /// A change of a dependency or a flag gives a crate another pool, so the marker names the package, the crate and
 /// whether it links. A crate that shares them with a baked one only loses its carried session, and gc removes the
@@ -809,7 +809,7 @@ pub fn linked(text: &str, worktree: &str, slot: &str) -> String {
     text.replace(&format!("{slot}{LIBRARIES}/"), &slot).replace(&format!("{worktree}/"), &slot)
 }
 
-/// The first of `preferred`, then of every slot number, whose [`lock`] in `pool` this process takes without waiting.
+/// Locks the first of `preferred`, then of every slot number, whose [`lock`] in `pool` this process takes at once.
 ///
 /// It is `None` where a lock file cannot be opened or locked.
 pub fn choose(pool: &Path, preferred: Vec<usize>) -> Option<(usize, fs::File)> {
@@ -821,8 +821,8 @@ pub fn choose(pool: &Path, preferred: Vec<usize>) -> Option<(usize, fs::File)> {
     None
 }
 
-/// The first of `warm` whose lock in `pool` this process takes within `patience`, which it polls for while it has
-/// locked `wait.lock` of the pool.
+/// Locks the first of `warm` whose lock in `pool` this process takes within `patience`, polling while this process
+/// has locked `wait.lock` of the pool.
 ///
 /// It is `None` after `patience`, at once where another process has locked `wait.lock`, or where a lock file cannot be
 /// opened or locked.
@@ -847,7 +847,7 @@ fn wait(pool: &Path, warm: &[usize], patience: Duration) -> Option<(usize, fs::F
     }
 }
 
-/// The lock of the slot `number` in `pool`, or `Some(None)` where another process has locked it.
+/// Locks the slot `number` in `pool`, or gives `Some(None)` where another process has locked the slot.
 ///
 /// A lock file that gc removed after it was opened counts as busy, because another process may lock its successor.
 /// It is `None` where the lock file cannot be opened or locked.
@@ -871,7 +871,7 @@ fn lock(pool: &Path, number: usize) -> Option<Option<fs::File>> {
 /// The longest that a compile waits for a slot with a session, whatever the pool recorded.
 const PATIENCE: Duration = Duration::from_secs(600);
 
-/// The directory of the crate and its newest finalized session in `sessions`, which is the `-C incremental` of a crate.
+/// Finds the newest finalized session under the `-C incremental` directory `sessions`, and its crate directory.
 ///
 /// rustc names a session `s-<time>-<random>-<hash>`, and one that it is writing `s-<time>-<random>-working`.
 fn newest(sessions: &Path) -> Option<(OsString, PathBuf)> {
@@ -892,10 +892,10 @@ fn newest(sessions: &Path) -> Option<(OsString, PathBuf)> {
     found.into_iter().max().map(|(_, crate_directory, session)| (crate_directory, session))
 }
 
-/// Each entry of `session` with its length and mtime, which every write to it changes, and the latest of those mtimes.
+/// Lists each entry of `session` with the length and mtime that every write changes, and the latest of those mtimes.
 ///
-/// The metadata of a library is listed without its mtime, because rustc replaces it by a rename and never writes it in
-/// place. Once a check ends, cargo sets back that mtime.
+/// The metadata of a library is listed without an mtime, because rustc replaces the metadata by a rename and never
+/// writes in place. Once a check ends, cargo sets back that mtime.
 fn listing(session: &Path) -> io::Result<(String, SystemTime)> {
     let (mut lines, mut latest) = (Vec::new(), SystemTime::UNIX_EPOCH);
     for (path, _) in crate::store::tree(session)? {

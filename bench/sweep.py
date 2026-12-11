@@ -7,7 +7,7 @@
     python3 -I bench/sweep.py report <out>                    the Markdown report of a sweep
 
 A test log ends with the line `sweep: exit <status>`, which bench/sweep appends. A test is named by its binary and
-its name, so two binaries that share a test name do not collide. A binary with `harness = false` can fail without
+name, so two binaries that share a test name do not collide. A binary with `harness = false` can fail without
 naming a test, and such a binary counts as a test of its own.
 """
 

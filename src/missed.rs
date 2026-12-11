@@ -1,7 +1,7 @@
 //! The note that says why a compile missed, and the report of `trucker missed` that ranks the causes in those notes.
 //!
-//! A stored compile remembers a digest of each part of its key in a memo under `hashes`, named by its normalized
-//! arguments, which gc removes as it removes every memo. A later miss with those arguments names the parts whose
+//! A stored compile remembers a digest of each part of its key in a memo under `hashes`, named by the normalized
+//! arguments. gc removes these memos with every other memo. A later miss with those arguments names the parts whose
 //! digests differ. For a tree that differs, it names the files that differ from the earlier tree, where that tree is
 //! still on disk with the recorded hash. A note names a path only through the placeholders of the roots, because the
 //! bench commits its logs.
@@ -136,7 +136,7 @@ fn unhashed(argument: &str) -> String {
     text + rest
 }
 
-/// The 32-bit FNV-1a hash of `text`, which names a stem in a memo in 8 hex digits.
+/// Hashes `text` with 32-bit FNV-1a, which names a stem in a memo in 8 hex digits.
 ///
 /// A large binary links hundreds of libraries, so the memo of a stem is short and costs no hasher of its own.
 fn fnv(text: &str) -> u32 {
@@ -144,7 +144,7 @@ fn fnv(text: &str) -> u32 {
 }
 
 impl<'a> Miss<'a> {
-    /// The `parts` of a key of `unit`, whose reads selected the entry named `variant`.
+    /// Describes the `parts` of a key of `unit`, whose reads selected the entry named `variant`.
     pub fn of(unit: &Unit, parts: &'a Parts, variant: &str) -> Miss<'a> {
         let family = format!("missed\n{}", parts.arguments.join("\n"));
         let unhashed = Vec::from_iter(parts.arguments.iter().map(|argument| unhashed(argument)));
@@ -269,8 +269,8 @@ impl<'a> Miss<'a> {
 
     /// The reason that names the files of `tree` that differ from those of the earlier compile.
     ///
-    /// The earlier tree is compared only where it is still on disk and hashes as recorded, because a build in its
-    /// target may have written it since.
+    /// The earlier tree is compared only where that tree is still on disk and hashes as recorded, because a later build
+    /// may have written to the tree.
     fn tree(&self, tree: &str, earlier: &Record, memos: &Path) -> String {
         let current = &self.record.roots;
         let (here, there) = (current.localized(tree), earlier.roots.localized(tree));
@@ -353,7 +353,7 @@ impl<'a> Note<'a> {
         })
     }
 
-    /// The stems of the libraries that differ.
+    /// Lists the stems of the libraries that differ.
     fn libraries(&self) -> Vec<&'a str> {
         let stems = self.reasons.iter().find_map(|reason| reason.strip_prefix("libraries "));
         let stems = stems.map(|stems| stems.split(" and ").next().unwrap_or(stems));
@@ -433,7 +433,7 @@ fn clause(reason: &str) -> String {
     }
 }
 
-/// The time of `start` as an age, or the whole log where it is 0.
+/// Describes `start` as an age, or as the whole log where `start` is 0.
 fn since(start: u64) -> String {
     let age = crate::now().saturating_sub(start);
     match start {
@@ -462,11 +462,11 @@ fn owner(subject: &str) -> Option<&str> {
     components.next()
 }
 
-/// The causes of the misses that `notes` describe, as the index of each note's causes.
+/// Traces the miss of each of `notes` to the indices of the notes that caused the miss.
 ///
 /// A note follows from the latest earlier note of every library that differs, and of each other package's tree that
 /// differs. The trees count because cargo passes a build script's link search directories to every dependent. A note
-/// is a cause where it does not follow from any note, or where it differs in a part that none of those notes names.
+/// is a cause where the note does not follow from any note, or differs in a part that none of those notes names.
 fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
     let (mut latest, mut by_subject) =
         (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new());
@@ -494,11 +494,11 @@ fn causes(notes: &[Note]) -> Vec<BTreeSet<usize>> {
     causes
 }
 
-/// The report of `trucker missed`, from the log of `store`, or `None` where `args` are not valid.
+/// Builds the report of `trucker missed` from the log of `store`, or `None` where `args` are not valid.
 ///
 /// Without a crate it ranks the causes of the misses since `--since` by the time that they and the misses that followed
 /// from them took. With a crate it says why its newest miss missed. With `--duplicates` it is the report of
-/// [`crate::duplicates::report`], which reads every entry rather than the log, so the ranking leaves it out.
+/// [`crate::duplicates::report`], which reads every entry rather than the log, and so has a flag of its own.
 pub fn report(args: &[String], store: &Path) -> Option<String> {
     let (mut start, mut name, mut duplicates, mut args) = (0, None, false, args.iter());
     while let Some(arg) = args.next() {

@@ -67,8 +67,8 @@ const ROOT_MARKERS: &[&str] = &["Cargo.toml", ".git", "CACHEDIR.TAG"];
 
 /// What a walk feeds for an entry that is neither a directory, a symlink nor a regular file, such as a FIFO or socket.
 ///
-/// Its name counts but nothing is read from it, because opening a FIFO blocks. What a reader gets comes from another
-/// process, which no hash of a file can cover.
+/// The name of the entry counts but the entry is never read, because opening a FIFO blocks. What a reader gets comes
+/// from another process, which no hash of a file can cover.
 const SPECIAL: &[u8] = b"special";
 
 /// The codegen and unstable options whose values rustc passes to the linker.
@@ -235,12 +235,12 @@ pub fn is_third_party(input: &Path, cargo_home: &str) -> bool {
     sources.is_ok_and(|path| path.starts_with("registry/src") || path.starts_with("git/checkouts"))
 }
 
-/// The nearest ancestor of `path`, or `path` itself, that contains a `.git`.
+/// Walks up from `path`, itself included, to the nearest directory that contains a `.git`.
 pub fn repository(path: &Path) -> Option<&Path> {
     path.ancestors().find(|directory| directory.join(".git").exists())
 }
 
-/// The git worktree of an own crate whose source is `input`, which lies outside CARGO_HOME.
+/// Maps `input`, a source of an own crate outside CARGO_HOME, to its git worktree.
 pub fn worktree(input: &Path, cargo_home: &str) -> Option<String> {
     let root = repository(input.parent()?)?;
     (!input.starts_with(cargo_home)).then(|| root.display().to_string())
@@ -278,9 +278,9 @@ pub fn lexical(path: &Path) -> PathBuf {
 /// Whether the key of a compile covers the environment variable `name`, which rustc reads itself or cargo sets for
 /// every compile of the crate.
 ///
-/// Any other variable enters only where dep-info names it, because the `[env]` table of the cargo configuration can set
-/// it to a path of the worktree. It can even set one that cargo leaves unset, such as CARGO_RUSTC_CURRENT_DIR or
-/// CARGO_TARGET_TMPDIR.
+/// Any other variable enters only where dep-info names the variable, because the `[env]` table of the cargo
+/// configuration can set a variable to a path of the worktree. It can even set one that cargo leaves unset, such as
+/// CARGO_RUSTC_CURRENT_DIR or CARGO_TARGET_TMPDIR.
 pub fn is_keyed(name: &str) -> bool {
     let compiler = "CARGO OUT_DIR MACOSX_DEPLOYMENT_TARGET SDKROOT RUSTC_BOOTSTRAP CARGO_MANIFEST_DIR \
                     CARGO_MANIFEST_PATH CARGO_CRATE_NAME CARGO_BIN_NAME CARGO_PRIMARY_PACKAGE";
@@ -321,7 +321,7 @@ pub fn open_regular(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-/// The identity of the file at `path`, as [`identity_of`] gives it.
+/// Reads the identity of the file at `path`, as [`identity_of`] describes.
 pub fn identity(path: &Path) -> io::Result<String> {
     Ok(identity_of(&fs::metadata(path)?))
 }
@@ -337,7 +337,7 @@ pub fn identity_of(file: &fs::Metadata) -> String {
     format!("{} {} {} {mtime:?} {ctime:?}", file.dev(), file.ino(), file.len())
 }
 
-/// The length and mtime of `file`, which never select a memo, because [`settled`] never lets one be written.
+/// Describes `file` by its length and mtime, which never select a memo, because [`settled`] never lets one be written.
 ///
 /// A process that may write the attributes of a file can set back its change time on Windows, so no identity there
 /// proves the contents of a file.
@@ -346,7 +346,7 @@ pub fn identity_of(file: &fs::Metadata) -> String {
     format!("{} {:?}", file.len(), file.modified().ok())
 }
 
-/// The hash of the file at `path`, remembered in `memos` under its [`identity`].
+/// Hashes the file at `path`, remembered in `memos` by its [`identity`].
 ///
 /// A file with the identity of a memo has the contents that were hashed. A file that changes while it is hashed,
 /// or that is not [`settled`], is not remembered.
@@ -383,7 +383,7 @@ fn settled(_: &fs::Metadata, _: i64) -> bool {
     false
 }
 
-/// The hash of each of `paths` in order, remembered in `memos` as [`remembered_hash`] remembers it.
+/// Hashes each of `paths` in order, as [`remembered_hash`] does.
 ///
 /// The libraries of a linked crate take a gigabyte or more and an edit changes few of them, so remembered hashes keep
 /// them from delaying its compile. The files without a memo are hashed through [`crate::lazy::scan`], so a library
@@ -423,7 +423,7 @@ pub fn file_hashes(paths: &[PathBuf], memos: &Path) -> io::Result<Vec<blake3::Ha
     Ok(Vec::from_iter(hashes.into_iter().flatten()))
 }
 
-/// The result of `run` for each item of `paths` in order, computed on every core.
+/// Runs `run` on each of `paths` across every core, keeping their order.
 pub fn on_every_core<I: Sync, T: Send>(
     paths: &[I],
     run: impl Fn(&I) -> io::Result<T> + Sync,
@@ -466,8 +466,8 @@ enum TreeEntry {
 ///
 /// A UTF-8 file is hashed through the placeholders of `roots`, because a file such as a pkg-config file names the target
 /// directory. A key covers that directory only through its placeholder. The hash is remembered in `memos` under the
-/// roots and the name and [`identity_of`] of every entry, where each file is [`settled`] and keeps its identity while
-/// it is hashed. The key of every dependent lists the tree through [`list_tree`]. A file is hashed on every core
+/// roots and the name and [`identity_of`] of every entry, where each file is [`settled`] and keeps that identity
+/// during the hash. The key of every dependent lists the tree through [`list_tree`]. A file is hashed on every core
 /// through [`tree_file_hash`], because a native library such as that of RocksDB takes a gigabyte.
 pub fn hash_tree(
     roots: &Roots,
@@ -584,9 +584,9 @@ pub fn tree_entries(
 
 /// What [`hash_tree`] feeds for the symlink at `link`.
 ///
-/// A target that climbs with `..` or is absolute is fed as the path that it names, through the placeholders of `roots`,
-/// where that path resolves as it reads. A relative link that climbs out of the target directory, as `cxx-build` writes
-/// one into CARGO_HOME, then hashes alike in worktrees at different depths. Any other target is fed as written.
+/// A target that climbs with `..` or is absolute, and whose path resolves to the same file as the link, is fed as that
+/// path through the placeholders of `roots`. A relative link that climbs out of the target directory, as `cxx-build`
+/// writes one into CARGO_HOME, then hashes alike in worktrees at different depths. Any other target is fed as written.
 fn link_target(roots: &Roots, link: &Path) -> io::Result<Vec<u8>> {
     let target = fs::read_link(link)?;
     let normal = |part| matches!(part, Component::Normal(_) | Component::CurDir);
@@ -639,7 +639,7 @@ fn tree_file_hash(roots: &Roots, path: &Path, memos: &Path) -> io::Result<blake3
     Ok(hash)
 }
 
-/// The output of `rustc -vV`, remembered in `store` for each compiler binary and rustup toolchain.
+/// Caches the output of `rustc -vV` in `store` for each compiler binary and rustup toolchain.
 ///
 /// Without RUSTUP_TOOLCHAIN the path may be a rustup proxy that picks its compiler by more than its path, so rustc is
 /// asked every time.
@@ -652,7 +652,7 @@ pub fn compiler(rustc: &str, store: &Path) -> io::Result<Vec<u8>> {
     remembered(&store.join("rustc"), &identity, version)
 }
 
-/// The output of `run`, remembered in `directory` under the hash of `identity`.
+/// Caches the output of `run` in `directory` under the hash of `identity`.
 pub fn remembered(
     directory: &Path,
     identity: &str,
@@ -715,7 +715,7 @@ const PROFILE_LOCKS: &[&str] = &[".cargo-lock", ".cargo-build-lock"];
 
 /// Whether `entry` is a directory that contains an entry of [`PROFILE_LOCKS`], as a profile directory of cargo does.
 ///
-/// Its parent is a target or build directory, whatever its name and even where cargo did not create it.
+/// The parent of `entry` is then a target or build directory of any name, even one that cargo did not create.
 fn is_profile(entry: &fs::DirEntry) -> bool {
     let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
     directory
@@ -855,7 +855,7 @@ impl Unit {
         })
     }
 
-    /// The paths of the proc macros that rustc may load for this crate, from its externs and search directories.
+    /// Finds the proc macros that rustc may load for this crate, from its externs and search directories.
     ///
     /// cargo names the directory of each crate that the externs depend on, so a macro that a dependency re-exports,
     /// as `sqlx` does `sqlx-macros`, is found too.
@@ -868,7 +868,7 @@ impl Unit {
         libraries.filter(dynamic).collect()
     }
 
-    /// The names of `list`, which the key of this own crate names in place of a walk of its package.
+    /// Joins the names of `list`, which the key of this own crate names in place of a walk of its package.
     ///
     /// They are returned only where the crate loads proc macros and every one of them is on `list`.
     /// A macro is on the list only where its dep-info names sources of crates.io alone, unlike a path or git dependency
@@ -889,10 +889,10 @@ impl Unit {
         (!macros.is_empty() && macros.iter().all(trusted)).then(|| list.join(" "))
     }
 
-    /// The paths of the entries of each `-L dependency=` directory, or the error of its listing, read on every core.
+    /// Lists the entries of each `-L dependency=` directory, on every core.
     ///
     /// A crate depends on hundreds of crates, whose directories the check for sqlx, the key and the reads each want.
-    /// They do not change while it compiles, because cargo starts it only once they are built.
+    /// They do not change during the compile, because cargo starts the compile only once they are built.
     fn searched(&self) -> &[Result<Vec<PathBuf>, io::ErrorKind>] {
         self.searched.get_or_init(|| {
             let list = |directory: &PathBuf| {
@@ -989,13 +989,13 @@ impl Unit {
         directories
     }
 
-    /// The hash of the names and contents of the files under `root`, other than those of `declared`.
+    /// Hashes the names and contents of the files under `root`, other than those of `declared`.
     ///
     /// A `top` walk takes only the hidden entries of `root`. A `dir` walk takes only the entries of `root` itself, of
     /// which a directory counts by its name. No walk takes an entry of [`UNREAD`], an editor's backup or swap file, or
     /// a directory that [`Unit::other_root`] names. Fails with `changed-source` where a file changed less than
     /// [`SETTLED`] before `started`, or after it. The hash is remembered in `memos` under the name and [`identity_of`]
-    /// of every entry, where each file is [`settled`] and keeps its identity while it is hashed.
+    /// of every entry, where each file is [`settled`] and keeps that identity during the hash.
     fn package_hash(
         &self,
         root: &Path,
@@ -1129,7 +1129,7 @@ impl Unit {
         Ok(outputs)
     }
 
-    /// The executable of a third-party build script that cargo runs by this path, as it does without an extra filename.
+    /// Locates the executable of a third-party build script, which cargo runs by this path without an extra filename.
     pub fn script(&self) -> Option<PathBuf> {
         let script = self.roots.worktree.is_none()
             && self.stem.starts_with("build_script_")
@@ -1168,7 +1168,7 @@ impl Unit {
         normalized
     }
 
-    /// The key of this invocation by `rustc` with `args` in `environment`, with what each of its parts came from.
+    /// Hashes this invocation by `rustc` with `args` in `environment` into its key.
     ///
     /// A crate that only needs metadata is keyed by the `.rmeta` of each dependency, because cargo
     /// starts it while their other files are still being written.
@@ -1442,10 +1442,10 @@ impl Unit {
         Some((self.roots.dep_info(dep_info, Roots::normalized), reads.join("\n")))
     }
 
-    /// The name of the entry of `key` for the current value of each of `reads`, which an earlier compile read.
+    /// Names the entry of `key` for the current value of each of `reads`.
     ///
-    /// A compile that finds every one of them unchanged reads nothing else, because what it reads next follows from
-    /// what it has read. `started` is the start of the compile that `reads` come from, where they are to be stored.
+    /// A compile that finds every one of them unchanged reads nothing else, because each later read follows from the
+    /// earlier ones. `started` is the start of the compile that `reads` come from, where they are to be stored.
     /// `memos` contains the hashes that the store remembers.
     ///
     /// Fails, so that the compile is neither looked up nor stored, where:

@@ -102,7 +102,7 @@ fn usage() -> ! {
     exit(2)
 }
 
-/// The version of trucker and the start of the hash of its binary, which tells apart two builds of one version.
+/// Formats the version of trucker and a hash prefix of the binary, which tells apart two builds of one version.
 fn version() -> String {
     let hash = env::current_exe().and_then(|wrapper| unit::file_hash(&wrapper));
     let hash = hash.map_or_else(|_| "unknown".to_string(), |hash| hash.to_hex()[..12].to_string());
@@ -457,7 +457,7 @@ struct Compiled {
 ///
 /// Each line of stderr goes to `cargo` through [`forward`] as it arrives, so cargo starts the dependents once the
 /// metadata is written. A line is skipped where `forwarded` records that an earlier run of the same invocation passed
-/// it on, or deferred it into [`Compiled::deferred`].
+/// the line on, or deferred the line into [`Compiled::deferred`].
 fn compile(
     rustc: &str,
     args: &[String],
@@ -501,7 +501,7 @@ fn compile(
     Ok(Compiled { code: child.wait().ok().and_then(|status| status.code()), stderr, deferred })
 }
 
-/// Passes `line` on to `cargo` unless `earlier` shows that an earlier run passed it on, and records it in `forwarded`.
+/// Passes `line` on to `cargo` unless `earlier` shows that a run passed the line on, and records it in `forwarded`.
 fn forward(
     cargo: &mut dyn Write,
     earlier: &HashSet<Vec<u8>>,
@@ -652,7 +652,7 @@ const OUTCOMES: &[(&str, &str)] = &[
     ("note unkept-session", "note on a compile: its work could not be shared with other builds"),
 ];
 
-/// The description of `outcome` in [`OUTCOMES`], where it has one.
+/// Describes `outcome` from [`OUTCOMES`].
 fn described(outcome: &str) -> Option<&'static str> {
     let matches = |code: &str| {
         outcome == code

@@ -54,7 +54,7 @@ pub fn install(script: &Path, store: &Path, files: Files) -> io::Result<()> {
     })
 }
 
-/// The copy of the running wrapper in `store` that a stand-in duplicates, because a clone needs one filesystem.
+/// Copies the running wrapper into `store` for a stand-in to duplicate, because a clone needs one filesystem.
 ///
 /// It is written once per wrapper binary.
 pub fn wrapper_copy(store: &Path) -> io::Result<PathBuf> {
@@ -468,7 +468,7 @@ impl Run {
             .map_err(|_| "unremovable-output")
     }
 
-    /// The key of this run, as hex.
+    /// Hashes this run into its hex key.
     ///
     /// A keyed variable that names a file or directory under the target directory, such as a dependency's include
     /// directory, also contributes its contents.
@@ -565,7 +565,7 @@ impl Run {
         [identity.into_bytes(), version].concat()
     }
 
-    /// The name of the entry of `key` for the current value of each variable in `reads`.
+    /// Names the entry of `key` for the current value of each variable in `reads`.
     fn variant(&self, key: &str, reads: &str) -> String {
         let mut hasher = blake3::Hasher::new();
         hasher.update(key.as_bytes());
@@ -678,7 +678,7 @@ impl Run {
         Ok(links)
     }
 
-    /// The kind and target of the symlink at `name` in `out_dir`, or why an entry cannot store it.
+    /// Reads the kind and target of the symlink at `name` in `out_dir`, or why an entry cannot store the link.
     ///
     /// A relative target without `..` stays under the directory of the link and is kept as written, as `inside`. Any
     /// other target is kept as the absolute path that it names, as `absolute` or `relative`, where both of these apply.
@@ -779,7 +779,7 @@ impl Run {
     }
 }
 
-/// The line of `links` for the symlink at `name`, whose `target` is written through `map` unless it is `inside`.
+/// Formats the line of `links` for the symlink at `name`, writing `target` through `map` unless `kind` is `inside`.
 fn line(
     kind: &str,
     target: &str,
@@ -805,7 +805,7 @@ fn relative(from: &Path, to: &Path, out_dir: &Path) -> Option<PathBuf> {
     Some(up.collect::<PathBuf>().join(to.strip_prefix(common).ok()?))
 }
 
-/// Duplicates each file of `from` into `to`, or writes it through `roots` where it was stored through the placeholders.
+/// Duplicates each file of `from` into `to`, or rewrites through `roots` a file stored through the placeholders.
 fn restore(files: Files, from: &Path, to: &Path, roots: Option<&Roots>) -> io::Result<()> {
     for (name, kind) in store::tree(from)? {
         let (source, destination) = (from.join(&name), to.join(&name));

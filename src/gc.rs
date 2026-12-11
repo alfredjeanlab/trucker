@@ -1,12 +1,12 @@
 //! The removal of the entries and slots that builds have not used lately, in [`Item`] order, and what they leave.
 //!
 //! A hit sets the mtime of the entry and of the `.reads` file of the key. A compile that takes a slot sets the mtime
-//! of its lock, so an mtime is the last use. An entry or a part of a slot is renamed out of reach before it is deleted,
-//! so a build that reads it then falls back as on a miss. Removal never follows a symlink.
+//! of its lock, so an mtime is the last use. An entry or a part of a slot is renamed out of reach before deletion,
+//! so a build that reads the old path then falls back as on a miss. Removal never follows a symlink.
 //!
 //! The cap bounds the bytes that the store takes on disk, as [`crate::usage`] measures them. A block that the store
-//! shares with a file outside it, as an entry shares with the target directory that it was stored from, does not
-//! count. [`SharedBlocks`] that lie only in the store count once, and are freed with the last item that contains it.
+//! shares with an outside file, as an entry shares with the target directory of its compile, does not count.
+//! [`SharedBlocks`] that lie only in the store count once, and are freed with the last item that contains it.
 //!
 //! A remembered measure goes stale where a file outside the store stops sharing its blocks. So every run measures
 //! again the [`REFRESH`] share of the items that were measured longest ago.
@@ -63,7 +63,7 @@ const FREE_PERCENT: u64 = 10;
 /// The age in seconds at which a staging directory or another leftover counts as left by a killed process.
 ///
 /// A compile never locks a slot that long, so gc measures an older slot without its lock. Eviction does not wait for an
-/// age, because gc locks a slot before it removes it. A hit on an entry that gc removes compiles as on a miss.
+/// age, because gc locks a slot before removal. A hit on an entry that gc removes compiles as on a miss.
 const ABANDONED_AGE: u64 = 3600;
 
 /// The age in seconds under which an entry that no build has hit is not removed before what builds used.
@@ -110,7 +110,7 @@ const SLOT: [&str; 6] = ["session", "source", "libraries", "cold", "warm", "slot
 /// The extension of an entry or part of a slot that gc renamed to remove it.
 const DOOMED: &str = "gc";
 
-/// What one run of gc removed and the size of the store after it.
+/// The removals of one run of gc, and the size of the store after the run.
 #[derive(Debug, PartialEq)]
 pub struct Collected {
     pub entries: usize,
@@ -185,12 +185,12 @@ pub fn cap(total: u64, setting: Option<&str>) -> (u64, bool) {
     }
 }
 
-/// The cap of `store` under the current environment, and whether [`SIZE_VARIABLE`] set it.
+/// Reads the cap of `store` from [`SIZE_VARIABLE`] or the size of its filesystem, and whether the variable set it.
 pub fn store_cap(store: &Path) -> (u64, bool) {
     cap(space(store).0, setting().as_deref())
 }
 
-/// The value of [`SIZE_VARIABLE`], where it is set and not empty.
+/// Reads [`SIZE_VARIABLE`], treating an empty value as unset.
 pub fn setting() -> Option<String> {
     let value = env::var_os(SIZE_VARIABLE)?.to_string_lossy().into_owned();
     (!value.is_empty()).then_some(value)
@@ -310,7 +310,7 @@ fn detached(command: &mut Command) -> &mut Command {
 
 /// An entry or a slot, which gc removes as a whole, the [`spent`] entries first and then least recently used first.
 ///
-/// A slot is never spent, because its session serves the next sources of its crate, while an entry serves only its
+/// A slot is never spent, because a session serves the next sources of the crate, while an entry serves only its
 /// exact inputs. So an hour without a hit says little about a slot and much about an entry.
 struct Item {
     /// The last use in seconds since 1970.
@@ -686,7 +686,7 @@ fn files_in_shards(directory: &Path) -> impl Iterator<Item = usage::Child> {
     })
 }
 
-/// What [`SIZES`] remembers of an item, or of the records under [`RECORDS`].
+/// The measure that [`SIZES`] keeps of an item, or of the records under [`RECORDS`].
 struct Known {
     /// The state of the item that the measure is valid for, or the time of the last [`SWEEP`] for the records.
     stamp: String,
@@ -717,7 +717,7 @@ fn remembered(store: &Path) -> HashMap<String, Known> {
     text.lines().filter_map(line).collect()
 }
 
-/// The paths of the remembered items that a run at `now` measures again.
+/// Picks the paths of the remembered items that a run at `now` measures again.
 ///
 /// They are the [`REFRESH`] share of the items that were measured longest ago, among those measured over an
 /// [`INTERVAL`] before.
@@ -753,7 +753,7 @@ fn nanos(time: std::io::Result<SystemTime>) -> u128 {
         .map_or(0, |time| time.as_nanos())
 }
 
-/// The lock at `path`, created where it is missing and taken where no other process has taken it.
+/// Locks `path` without waiting, creating the file where missing.
 ///
 /// gc keeps the lock while it removes what the lock guards. The lock is not truncated, because that would set its
 /// mtime, which is the last use of a slot.
@@ -762,13 +762,13 @@ fn unlocked(path: &Path) -> Option<fs::File> {
     lock.ok().filter(|lock| lock.try_lock().is_ok())
 }
 
-/// The mtime of `path` itself, in seconds since 1970.
+/// Reads the mtime of `path` itself, in seconds since 1970.
 fn modified(path: &Path) -> Option<u64> {
     let modified = fs::symlink_metadata(path).ok()?.modified().ok()?;
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-/// The ctime of `path` itself in seconds since 1970, which a copy does not carry over from its source.
+/// Reads the ctime of `path` itself in seconds since 1970, which a copy does not carry over from its source.
 #[cfg(unix)]
 fn changed(path: &Path) -> Option<u64> {
     fs::symlink_metadata(path).ok().and_then(|metadata| u64::try_from(metadata.ctime()).ok())
@@ -783,7 +783,7 @@ fn children(directory: &Path) -> Vec<PathBuf> {
     )
 }
 
-/// The length of the files under `path`, which a new entry may take on disk once nothing else shares its blocks.
+/// Sums the lengths of the files under `path`, which a new entry may take on disk once nothing else shares its blocks.
 fn length(path: &Path) -> u64 {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => children(path).iter().map(|child| length(child)).sum(),

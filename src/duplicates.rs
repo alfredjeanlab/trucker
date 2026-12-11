@@ -19,7 +19,7 @@ use crate::unit::{self, Unit};
 /// The least time in milliseconds of the slowest compile of an own crate for its ThinLTO to be reported.
 const THIN_LTO_REPORTED: u64 = 10_000;
 
-/// The lines of the record of a compile of `unit` with `args` that took `milliseconds`.
+/// Formats the record of a compile of `unit` with `args` that took `milliseconds`.
 ///
 /// The workspace is the target directory relative to the nearest ancestor with a `.git`, so worktrees of one
 /// repository share it. An incremental compile is recorded with `-C incremental` and without its directory.
@@ -102,7 +102,7 @@ fn compatible(version: &str) -> String {
     parts[..(1 + usize::from(parts[0] == "0")).min(parts.len())].join(".")
 }
 
-/// The report of `trucker missed --duplicates` on the compiles in `entries` that were stored at or after `start`.
+/// Builds the report of `trucker missed --duplicates` on the compiles in `entries` stored since `start`.
 ///
 /// One crate is reported where different workspaces compiled it with other features and otherwise equal arguments,
 /// or at semver-compatible versions with equal arguments other than its features and sources. Its extra time is that

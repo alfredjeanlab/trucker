@@ -30,7 +30,7 @@ pub struct Candidate {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// The file of the candidate of `key` whose outputs lie in `out_dir`.
+/// Names the file of the candidate of `key` whose outputs lie in `out_dir`.
 ///
 /// A key has one candidate per output directory.
 fn path_of(entries: &Path, key: &str, out_dir: &Path) -> PathBuf {
@@ -38,14 +38,14 @@ fn path_of(entries: &Path, key: &str, out_dir: &Path) -> PathBuf {
     entries.join(format!("{key}.cand")).join(&hash[..16])
 }
 
-/// The hex hash of each of `paths` in order, and whether any of them contains the bytes of one of `texts`,
+/// Hashes each of `paths` in order into hex, and tells whether any of them contains the bytes of one of `texts`,
 /// as [`scan`] finds them.
 pub fn digests(paths: &[PathBuf], texts: &[&str]) -> Option<(Vec<String>, bool)> {
     let (hashes, found) = scan(paths, texts)?;
     Some((Vec::from_iter(hashes.iter().map(|hash| hash.to_hex().to_string())), found))
 }
 
-/// The hash of each of `paths` in order, and whether any of them contains the bytes of one of `texts`.
+/// Hashes each of `paths` in order, and tells whether any of them contains the bytes of one of `texts`.
 ///
 /// Every core works from one read of each file, and the result is `None` where a file cannot be read. A mebibyte of a
 /// file is hashed as a BLAKE3 subtree and scanned while it is still in the cache. So the one large output of a crate
@@ -128,7 +128,7 @@ pub fn scan(paths: &[PathBuf], texts: &[&str]) -> Option<(Vec<blake3::Hash>, boo
     Some((hashes, found))
 }
 
-/// The size and mode of the regular file at `path`.
+/// Reads the size and mode of the regular file at `path`.
 fn shape(path: &Path) -> Option<(u64, u32)> {
     let file = fs::symlink_metadata(path).ok().filter(|file| file.file_type().is_file())?;
     Some((file.len(), file.permissions().mode()))

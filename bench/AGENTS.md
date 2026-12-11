@@ -58,14 +58,14 @@ A sentinel is a directory `sentinels/<name>/`, and `bench/sentinel <root> <fs> <
   - A crate sentinel is a package whose binary `sentinel-<name>` prints what the sentinel checks. `bench/sentinel`
     edits `src/main.rs` by default. `change()` names another input, and `run_output()` another way to run the program.
   - A script sentinel is `sentinels/<name>/sentinel`, which `bench/sentinel` sources with `$work`, `$name`, `step`,
-    `verdict`, `cargo_with` and `fixed_git`. It makes its own repositories and gives its own verdict.
+    `verdict`, `cargo_with` and `fixed_git`. The sentinel makes its own repositories and gives the verdict.
   - A new sentinel joins the list of the sentinels stage and the table of README.md.
   - A crate sentinel can also run as a project. It then joins the crates of `bench/setup` and the `projects-all.txt` of
     the campaign, whose lines `bench/run` reads through `PROJECTS`.
 
 ## Adding a project
 
-  - `bench/setup` clones it at a pinned commit with a branch named `bench`, and fetches its crates.
-  - `bench/run` and `bench/throughput` name its workspace, its most depended-on crate and its leaf crate, and any
+  - `bench/setup` clones the project at a pinned commit with a branch named `bench`, and fetches its crates.
+  - `bench/run` and `bench/throughput` name the workspace, the most depended-on crate and the leaf crate, and any
     arguments in `extra`. A line of a `PROJECTS` file does the same for one campaign.
   - `report.py` gives it a name with its version in `projects`.

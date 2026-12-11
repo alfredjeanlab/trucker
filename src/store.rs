@@ -123,7 +123,7 @@ fn exclude_from_backups(path: &Path) {
     }
 }
 
-/// How files enter and leave the store.
+/// The means by which files enter and leave the store.
 ///
 /// They are cloned where the filesystem clones, and otherwise hard-linked in and copied out, as on ext4. A probe
 /// decides once per store, and a file in the store remembers the answer. Only a filesystem that refuses a clone as
@@ -152,8 +152,8 @@ impl Files {
         if unsupported { Files::Links } else { Files::Clones }
     }
 
-    /// Gives `destination` the contents of `source` without copying them, so a write in place to one reaches the other
-    /// where they are linked.
+    /// Shares the contents of `source` with `destination` without copying them, so a write in place to one reaches
+    /// the other where they are linked.
     pub fn share(self, source: &Path, destination: &Path) -> io::Result<()> {
         match self {
             Files::Clones => clone(source, destination),
@@ -351,12 +351,12 @@ fn any_file(paths: &[impl AsRef<Path> + Sync], contains: impl Fn(&[u8]) -> bool 
     found.into_inner()
 }
 
-/// A map of the file at `path`, or `None` where it cannot be mapped, or where it is so small that a read is cheaper.
+/// Maps the file at `path`, or gives `None` where the file cannot be mapped or is so small that a read is cheaper.
 pub fn map(path: &Path) -> Option<memmap2::Mmap> {
     map_file(&crate::unit::open_regular(path).ok()?)
 }
 
-/// A map of `file`, as [`map`] gives it.
+/// Maps `file` as [`map`] does.
 #[allow(unsafe_code)]
 pub fn map_file(file: &fs::File) -> Option<memmap2::Mmap> {
     if file.metadata().ok()?.len() < 1 << 16 {
@@ -411,14 +411,14 @@ pub fn commit(
     if renamed || entry.is_dir() { Ok(()) } else { Err("store-error") }
 }
 
-/// The file of what a compile of `key` read that the key does not cover.
+/// Names the file of what a compile of `key` read that the key does not cover.
 ///
 /// Its values select the entry.
 pub fn reads_of(entries: &Path, key: &str) -> std::path::PathBuf {
     entries.join(format!("{key}.reads"))
 }
 
-/// The path of `name` in `directory`, inside the shard that its first two characters name.
+/// Joins `name` to `directory` through the shard that the first two characters of `name` name.
 ///
 /// A store contains millions of memos and locks, which some filesystems list or search slowly in one directory. Their
 /// names are hashes, which spread evenly over the 256 shards of two hexadecimal digits.
