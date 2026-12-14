@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, io};
 
 use crate::store::Files;
-use crate::unit::{Unit, identity, identity_of};
+use crate::unit::{Unit, identity, metadata_identity};
 
 /// The file among the sessions of a crate in a worktree that names the slot whose paths they were compiled with.
 const SLOT: &str = "slot";
@@ -291,7 +291,7 @@ impl Slot {
             if file.ctime().saturating_add(1) >= started {
                 return Ok(String::new());
             }
-            Ok(format!("{}\t{}\t{}\t\n", name.display(), identity_of(file), identity(copy)?))
+            Ok(format!("{}\t{}\t{}\t\n", name.display(), metadata_identity(file), identity(copy)?))
         };
         for directory in directories {
             fs::create_dir_all(libraries.join(directory))?;
@@ -306,7 +306,7 @@ impl Slot {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                     _ => continue,
                 };
-                let source = identity_of(&file);
+                let source = metadata_identity(&file);
                 let linked = fs::metadata(&copy).is_ok_and(|copy| {
                     (copy.dev(), copy.ino()) == (file.dev(), file.ino()) && self.links_libraries()
                 });
@@ -383,7 +383,7 @@ impl Slot {
     /// the linker only read the clone, and trucker replaces the clone rather than writing in place.
     fn remember_clone(&self, file: &fs::Metadata, library: &Path, copy: &Path) {
         let Some(memos) = self.memos().filter(|_| self.files == Files::Clones) else { return };
-        let before = identity_of(file);
+        let before = metadata_identity(file);
         let Some(hash) = crate::unit::recalled(&memos, &before) else { return };
         if identity(library).is_ok_and(|now| now == before)
             && let Ok(copy_identity) = identity(copy)
@@ -680,9 +680,9 @@ fn link_remembered(library: &Path, copy: &Path, memos: &Path) -> io::Result<()> 
         && let (Ok(after), Ok(linked)) = (after, linked)
         && (linked.dev(), linked.ino()) == (after.dev(), after.ino())
         && stamp(&after) == stamp(&before)
-        && let Some(hash) = crate::unit::recalled(memos, &identity_of(&before))
+        && let Some(hash) = crate::unit::recalled(memos, &metadata_identity(&before))
     {
-        let _ = crate::unit::remember(memos, &identity_of(&after), &hash);
+        let _ = crate::unit::remember(memos, &metadata_identity(&after), &hash);
     }
     Ok(())
 }

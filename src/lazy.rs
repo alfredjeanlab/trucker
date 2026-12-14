@@ -33,7 +33,7 @@ pub struct Candidate {
 /// Names the file of the candidate of `key` whose outputs lie in `out_dir`.
 ///
 /// A key has one candidate per output directory.
-fn path_of(entries: &Path, key: &str, out_dir: &Path) -> PathBuf {
+fn candidate_path(entries: &Path, key: &str, out_dir: &Path) -> PathBuf {
     let hash = blake3::hash(out_dir.as_os_str().as_encoded_bytes()).to_hex();
     entries.join(format!("{key}.cand")).join(&hash[..16])
 }
@@ -278,7 +278,7 @@ pub fn record(
     let roots = unit.roots.worktree.as_deref().into_iter().chain(unit.roots.separate_target());
     let roots = Vec::from_iter(roots.chain(slot).map(str::to_string));
     let candidate = Candidate { variant, roots, outputs, files };
-    let path = path_of(entries, key, &unit.out_dir);
+    let path = candidate_path(entries, key, &unit.out_dir);
     let temporary = path.with_extension(process::id().to_string());
     let recorded = path.parent().is_some_and(|directory| fs::create_dir_all(directory).is_ok())
         && fs::File::create(&temporary)

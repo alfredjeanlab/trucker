@@ -216,7 +216,7 @@ impl Run {
         }
         let (key, files) = (self.key(store).map_err(|_| "unreadable-input")?, Files::probe(store));
         let current_entry = || {
-            let reads = fs::read_to_string(store::reads_of(&scripts, &key)).unwrap_or_default();
+            let reads = store::reads(&scripts, &key);
             scripts.join(self.variant(&key, &reads))
         };
         let mut entry = current_entry();

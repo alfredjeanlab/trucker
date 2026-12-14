@@ -281,7 +281,7 @@ fn cached(
     let key = unit.key(rustc, args, store, env::vars_os()).map_err(|_| "unreadable-input")?;
     let (key, parts) = (key.hex, key.parts);
     let variant = |started| {
-        let reads = fs::read_to_string(store::reads_of(&entries, &key)).unwrap_or_default();
+        let reads = store::reads(&entries, &key);
         unit.variant(&key, &reads, started, &store.join("hashes"))
     };
     let current_entry = || variant(None).ok().map(|name| entries.join(name));
@@ -422,7 +422,7 @@ fn cached(
         // finds that entry gone.
         let variant =
             current_entry().and_then(|entry| Some(entry.file_name()?.to_str()?.to_string()));
-        let miss = missed::Miss::of(unit, &parts, &variant.unwrap_or_default());
+        let miss = missed::Miss::new(unit, &parts, &variant.unwrap_or_default());
         if let Some(note) = miss.note(&unit.stem, &store.join("hashes")) {
             log(store, crate_name(args), compiling, &note);
         }
@@ -534,8 +534,7 @@ fn late_bake(unit: &Unit, name: &str, cargo: &mut dyn Write) -> (String, i32) {
         let _ = fs::remove_file(output);
     }
     let message = format!(
-        "trucker failed {name}, whose output names the directory that it was compiled in, after its dependents could \
-         start, so the next build compiles it again in the worktree\n"
+        "trucker failed {name}, whose output names trucker's store, and the next build compiles {name} again\n"
     );
     let _ = cargo.write_all(message.as_bytes());
     ("passthrough baked-slot-late".to_string(), 1)
@@ -562,7 +561,7 @@ fn localize_dep_info(dep_info: &[PathBuf], slot: &session::Slot) -> io::Result<(
     Ok(())
 }
 
-/// Says `message` on stderr once per build and `kind` of notice.
+/// Prints `message` on stderr once per build and `kind` of notice.
 ///
 /// A file in `store` named after `kind` and the process of cargo marks the build that was told, until gc removes it.
 fn notice(store: &Path, kind: &str, message: &str) {

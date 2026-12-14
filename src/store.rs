@@ -411,10 +411,14 @@ pub fn commit(
     if renamed || entry.is_dir() { Ok(()) } else { Err("store-error") }
 }
 
-/// Names the file of what a compile of `key` read that the key does not cover.
+/// Reads what a compile of `key` read that the key does not cover, or an empty string where none was recorded.
 ///
 /// Its values select the entry.
-pub fn reads_of(entries: &Path, key: &str) -> std::path::PathBuf {
+pub fn reads(entries: &Path, key: &str) -> String {
+    fs::read_to_string(reads_path(entries, key)).unwrap_or_default()
+}
+
+fn reads_path(entries: &Path, key: &str) -> std::path::PathBuf {
     entries.join(format!("{key}.reads"))
 }
 
@@ -454,9 +458,9 @@ pub fn lock(store: &Path, inputs: &str, name: &str) -> Option<fs::File> {
     }
 }
 
-/// Writes `reads` to [`reads_of`] `key` through a rename, so that a reader without a lock never sees it partly written.
+/// Writes the [`reads`] of `key` through a rename, so that a reader without a lock never sees it partly written.
 pub fn write_reads(entries: &Path, key: &str, reads: &str) -> io::Result<()> {
-    let path = reads_of(entries, key);
+    let path = reads_path(entries, key);
     let staging = path.with_extension(format!("reads.{}", std::process::id()));
     let written = fs::write(&staging, reads).and_then(|()| rename(&staging, &path));
     if written.is_err() {
@@ -469,7 +473,7 @@ pub fn write_reads(entries: &Path, key: &str, reads: &str) -> io::Result<()> {
 ///
 /// gc removes a `.reads` file by its mtime, because the names of the entries that it selects omit the key.
 pub fn touch(entries: &Path, key: &str, entry: &Path) {
-    for path in [entry, &reads_of(entries, key)] {
+    for path in [entry, &reads_path(entries, key)] {
         #[cfg(unix)]
         let _ =
             fs::File::open(path).and_then(|file| file.set_modified(std::time::SystemTime::now()));

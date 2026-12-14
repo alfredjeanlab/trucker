@@ -431,21 +431,21 @@ fn store_that_cannot_clone_links_in_and_copies_out_what_its_hash_verifies() {
     fs::remove_file(out(&third).join("libfoo-abc.rlib")).unwrap();
     assert_eq!(collect(u64::MAX).size, size, "a measure holds for an hour");
     fs::remove_file(store.join("gc.sizes")).unwrap();
-    let rlib = crate::usage::measure(&entry_of(&store).join("libfoo-abc.rlib")).own;
+    let rlib =
+        crate::usage::measure(&find_entry(&store, "entries").unwrap().join("libfoo-abc.rlib")).own;
     assert!(rlib > 0);
     assert_eq!(collect(u64::MAX).size, size + rlib);
-    let entry = crate::usage::measure(&entry_of(&store));
+    let entry = crate::usage::measure(&find_entry(&store, "entries").unwrap());
     assert_eq!(entry.shared.len(), 1, "the rmeta that the worktree links");
-    age(&entry_of(&store), 7200);
+    age(&find_entry(&store, "entries").unwrap(), 7200);
     let collected = collect(0);
     assert_eq!((collected.entries, collected.freed), (1, entry.own));
 }
 
-/// Finds the only entry in `store`, which belongs to `foo`.
-fn entry_of(store: &Path) -> PathBuf {
-    let mut entries =
-        fs::read_dir(store.join("entries")).unwrap().map(|entry| entry.unwrap().path());
-    entries.find(|path| path.is_dir()).unwrap()
+/// Finds the entry under `kind` in `store`, the only one that a test leaves there.
+fn find_entry(store: &Path, kind: &str) -> Option<PathBuf> {
+    let mut paths = fs::read_dir(store.join(kind)).unwrap().map(|entry| entry.unwrap().path());
+    paths.find(|path| path.is_dir())
 }
 
 #[test]
@@ -470,7 +470,10 @@ fn linked_entry_is_verified_in_the_worktree_that_stored_it_and_after_the_marker_
     fs::write(out(&first).join("libfoo-abc.rlib"), "changed").unwrap();
     assert_eq!(build(&second), Ok(("miss evicted".to_string(), 0)));
     assert_eq!(fs::read_to_string(out(&second).join("libfoo-abc.rlib")).unwrap(), "rlib");
-    assert!(!entry_of(&store).join(".hashes").exists(), "the entry is stored again by clone");
+    assert!(
+        !find_entry(&store, "entries").unwrap().join(".hashes").exists(),
+        "the entry is stored again by clone"
+    );
 }
 
 /// A sink for cargo that asserts at each write that every output of `foo` in `out` is whole and verified.
@@ -504,7 +507,10 @@ fn restore_gives_cargo_its_stderr_only_once_every_file_verified_and_an_eviction_
     assert_eq!(fixture.build(&fixture.args(&first), &store, None), Ok(("miss".to_string(), 0)));
     let mut cargo = Cargo(&out(&second), Vec::new());
     let unit = fixture.unit(&fixture.args(&second)).unwrap();
-    assert_eq!(store::restore(&unit, &entry_of(&store), Files::Links, &mut cargo), Ok(()));
+    assert_eq!(
+        store::restore(&unit, &find_entry(&store, "entries").unwrap(), Files::Links, &mut cargo),
+        Ok(())
+    );
     assert_eq!(String::from_utf8(cargo.1).unwrap().lines().count(), 1);
 
     fs::write(out(&first).join("libfoo-abc.rlib"), "stripped").unwrap();
@@ -535,7 +541,10 @@ fn cloning_store_keeps_its_layout_with_a_file_of_its_own_for_each_output() {
         files
     };
     let entry = [".record", ".stderr", "foo-abc.d", "libfoo-abc.rlib", "libfoo-abc.rmeta"];
-    assert_eq!(files(&entry_of(&store)), entry.map(|name| (name.to_string(), 1)));
+    assert_eq!(
+        files(&find_entry(&store, "entries").unwrap()),
+        entry.map(|name| (name.to_string(), 1))
+    );
     let mut scripts =
         fs::read_dir(store.join("scripts")).unwrap().map(|entry| entry.unwrap().path());
     let script = files(&scripts.find(|path| path.is_dir()).unwrap());
@@ -748,7 +757,7 @@ ln -s ../../../../../../../../cargo/registry/src/index/foo-1.0.0 "$OUT_DIR/crate
     fs::create_dir_all(format!("{source}/include")).unwrap();
     fs::write(format!("{source}/include/cxx.h"), "cxx").unwrap();
     assert_eq!(replay_or_run(&real(&first_out), Ok(first), &store), ("miss".to_string(), 0));
-    let links = fs::read_to_string(entry_of_scripts(&store).join("links")).unwrap();
+    let links = fs::read_to_string(find_entry(&store, "scripts").unwrap().join("links")).unwrap();
     assert!(
         links.contains(&format!("absolute\t{TARGET}debug/build/foo/run/out/include/foo/lib.rs.h"))
     );
@@ -851,7 +860,7 @@ fn script_that_bakes_out_dir_into_a_binary_is_stored_from_a_run_at_a_fixed_out_d
     let pool = pools.iter().find(|path| path.is_dir()).unwrap();
     let left = Vec::from_iter(fs::read_dir(pool).unwrap().map(|entry| entry.unwrap().file_name()));
     assert_eq!(left, ["0.lock"], "the slot and its symlink are removed");
-    let entry = entry_of_scripts(&store);
+    let entry = find_entry(&store, "scripts").unwrap();
     let stored = |name| fs::read_to_string(entry.join(name)).unwrap();
     let out_dir = format!("{TARGET}debug/build/foo/run/out");
     assert_eq!(stored("stdout"), format!("cargo:rustc-link-search=native={out_dir}/lib\n"));
@@ -888,12 +897,6 @@ ln -s "$OUT_DIR/lib/openssl.pc" "$OUT_DIR/openssl.pc""#;
     assert_eq!(pc, format!("prefix={}\n", out.display()));
 }
 
-fn entry_of_scripts(store: &Path) -> PathBuf {
-    let mut entries =
-        fs::read_dir(store.join("scripts")).unwrap().map(|entry| entry.unwrap().path());
-    entries.find(|path| path.is_dir()).unwrap()
-}
-
 #[test]
 fn script_that_escapes_or_fails_its_fixed_out_dir_keeps_its_normal_run_and_is_never_tried_again() {
     let fixture = fixture("script-fixed-refused", "");
@@ -924,7 +927,7 @@ fn script_that_escapes_or_fails_its_fixed_out_dir_keeps_its_normal_run_and_is_ne
     assert_eq!(outcome, ("passthrough binary-target-path".to_string(), 0));
     assert_eq!(runs(&fixture).len(), 9, "a key marked never runs only in cargo's environment");
     assert_eq!(marked(&store, "fixed"), 0);
-    assert!(!entry_of_scripts_exists(&store));
+    assert!(find_entry(&store, "scripts").is_none());
 }
 
 #[test]
@@ -966,9 +969,9 @@ fn key_whose_fixed_run_is_refused_under_a_package_marker_runs_in_cargos_environm
     assert_eq!(ran[1..], [out.display().to_string()], "the script runs in cargo's environment");
     assert_eq!(fs::read_to_string(out.join("x")).unwrap(), "x\n");
     assert_eq!(marked(&store, "never"), 1, "the refused fixed run marks its key");
-    assert!(entry_of_scripts_exists(&store), "the run in cargo's environment is stored");
+    assert!(find_entry(&store, "scripts").is_some(), "the run in cargo's environment is stored");
 
-    fs::remove_dir_all(entry_of_scripts(&store)).unwrap();
+    fs::remove_dir_all(find_entry(&store, "scripts").unwrap()).unwrap();
     let (again, out) = fixture.script("second", &body, &variables);
     assert_eq!(replay_or_run(&real(&out), Ok(again), &store), ("miss".to_string(), 0));
     assert_eq!(runs(&fixture).len(), 3, "the key's never wins over the package marker");
@@ -989,7 +992,7 @@ fn script_of_a_links_package_that_bakes_out_dir_runs_once_at_a_fixed_out_dir() {
     assert_eq!(pc, format!("prefix={}\n", out.display()));
     assert_eq!((marked(&store, "fixed"), marked(&store, "never")), (1, 0));
     assert!(store.join("out/openssl-sys.fixed-package").is_file());
-    let stdout = fs::read_to_string(entry_of_scripts(&store).join("stdout")).unwrap();
+    let stdout = fs::read_to_string(find_entry(&store, "scripts").unwrap().join("stdout")).unwrap();
     assert_eq!(
         stdout,
         format!("cargo:rustc-link-search=native={TARGET}debug/build/foo/run/out/lib\n")
@@ -1025,7 +1028,7 @@ fn script_of_a_links_package_whose_fixed_run_is_refused_runs_in_cargos_environme
         assert_eq!(marked(&store, "never"), case + 1);
     }
     assert_eq!(marked(&store, "fixed"), 0);
-    assert!(!entry_of_scripts_exists(&store));
+    assert!(find_entry(&store, "scripts").is_none());
 }
 
 #[test]
@@ -1047,7 +1050,7 @@ echo "built in $OUT_DIR" >&2"#;
         executable(&real(&out), &format!("#!/bin/sh\necho ran >> {}\n{body}\n", runs.display()));
         assert_eq!(replay_or_run(&real(&out), Ok(run), &store(name)), ("miss".to_string(), 0));
         assert_eq!(fs::read_to_string(runs).unwrap(), "ran\n", "{name}");
-        let entry = entry_of_scripts(&store(name));
+        let entry = find_entry(&store(name), "scripts").unwrap();
         let tree = store::tree(&entry).unwrap().into_iter().map(|(path, _)| path);
         entries.push(Vec::from_iter(tree.map(|path| (fs::read(entry.join(&path)).ok(), path))));
     }
@@ -1065,10 +1068,6 @@ fn script_of_a_package_without_links_runs_in_cargos_environment_first() {
     let ran = runs(&fixture);
     assert_eq!(ran[0], out.display().to_string(), "{ran:?}");
     assert!(ran[1].starts_with(&store.join("out").display().to_string()), "{ran:?}");
-}
-
-fn entry_of_scripts_exists(store: &Path) -> bool {
-    fs::read_dir(store.join("scripts")).unwrap().any(|entry| entry.unwrap().path().is_dir())
 }
 
 #[test]

@@ -252,7 +252,7 @@ pub fn run(command: &mut Command) -> io::Result<i32> {
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
-/// Asks Windows for the process ID of this process's parent, or 0 where the parent cannot be found.
+/// Looks up the parent process, or 0 where Windows does not list it.
 #[allow(unsafe_code)]
 pub fn parent_id() -> u32 {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};

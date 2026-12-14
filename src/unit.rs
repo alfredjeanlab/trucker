@@ -321,9 +321,9 @@ pub fn open_regular(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-/// Reads the identity of the file at `path`, as [`identity_of`] describes.
+/// Reads the identity of the file at `path`, as [`metadata_identity`] describes.
 pub fn identity(path: &Path) -> io::Result<String> {
-    Ok(identity_of(&fs::metadata(path)?))
+    Ok(metadata_identity(&fs::metadata(path)?))
 }
 
 /// The device, inode, length, mtime and ctime of `file`.
@@ -331,7 +331,7 @@ pub fn identity(path: &Path) -> io::Result<String> {
 /// Every write to a file sets its ctime, which only a change of the system clock can set back. So a file whose identity
 /// stays the same has the same contents.
 #[cfg(unix)]
-pub fn identity_of(file: &fs::Metadata) -> String {
+pub fn metadata_identity(file: &fs::Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
     let (mtime, ctime) = ((file.mtime(), file.mtime_nsec()), (file.ctime(), file.ctime_nsec()));
     format!("{} {} {} {mtime:?} {ctime:?}", file.dev(), file.ino(), file.len())
@@ -342,7 +342,7 @@ pub fn identity_of(file: &fs::Metadata) -> String {
 /// A process that may write the attributes of a file can set back its change time on Windows, so no identity there
 /// proves the contents of a file.
 #[cfg(windows)]
-pub fn identity_of(file: &fs::Metadata) -> String {
+pub fn metadata_identity(file: &fs::Metadata) -> String {
     format!("{} {:?}", file.len(), file.modified().ok())
 }
 
@@ -353,7 +353,7 @@ pub fn identity_of(file: &fs::Metadata) -> String {
 pub fn remembered_hash(path: &Path, memos: &Path) -> io::Result<blake3::Hash> {
     let start = crate::now() as i64;
     let file = fs::metadata(path)?;
-    let before = identity_of(&file);
+    let before = metadata_identity(&file);
     if let Some(Ok(bytes)) = recalled(memos, &before).map(<[u8; 32]>::try_from) {
         return Ok(blake3::Hash::from_bytes(bytes));
     }
@@ -377,7 +377,7 @@ fn settled(file: &fs::Metadata, start: i64) -> bool {
     file.ctime().max(file.mtime()).saturating_add(1) < start
 }
 
-/// Always returns false, so that Windows remembers no hash, for the reason that [`identity_of`] gives.
+/// Always returns false, so that Windows remembers no hash, for the reason that [`metadata_identity`] gives.
 #[cfg(windows)]
 fn settled(_: &fs::Metadata, _: i64) -> bool {
     false
@@ -392,7 +392,7 @@ pub fn file_hashes(paths: &[PathBuf], memos: &Path) -> io::Result<Vec<blake3::Ha
     let start = crate::now() as i64;
     let recall = |path: &PathBuf| {
         let file = fs::metadata(path)?;
-        let before = identity_of(&file);
+        let before = metadata_identity(&file);
         let bytes = recalled(memos, &before).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
         Ok((bytes.map(blake3::Hash::from_bytes), (before, settled(&file, start))))
     };
@@ -466,7 +466,7 @@ enum TreeEntry {
 ///
 /// A UTF-8 file is hashed through the placeholders of `roots`, because a file such as a pkg-config file names the target
 /// directory. A key covers that directory only through its placeholder. The hash is remembered in `memos` under the
-/// roots and the name and [`identity_of`] of every entry, where each file is [`settled`] and keeps that identity
+/// roots and the name and [`metadata_identity`] of every entry, where each file is [`settled`] and keeps that identity
 /// during the hash. The key of every dependent lists the tree through [`list_tree`]. A file is hashed on every core
 /// through [`tree_file_hash`], because a native library such as that of RocksDB takes a gigabyte.
 pub fn hash_tree(
@@ -487,7 +487,7 @@ pub fn hash_tree(
             TreeEntry::Directory => feed(&mut listing, b"directory"),
             TreeEntry::Link(target) => feed(&mut listing, &[b"link ", &target[..]].concat()),
             TreeEntry::File(file) => {
-                feed(&mut listing, format!("file {}", identity_of(file)).as_bytes())
+                feed(&mut listing, format!("file {}", metadata_identity(file)).as_bytes())
             }
             TreeEntry::Special => feed(&mut listing, SPECIAL),
         }
@@ -506,7 +506,7 @@ pub fn hash_tree(
     // The metadata is read again after the hash, so that a write during the hash is seen.
     let hash = |(path, file): &(PathBuf, &fs::Metadata)| {
         let hash = tree_file_hash(roots, path, memos)?;
-        Ok((hash, settled(file, start) && identity(path)? == identity_of(file)))
+        Ok((hash, settled(file, start) && identity(path)? == metadata_identity(file)))
     };
     let hashes = on_every_core(&files, hash)?;
     let (mut hashed, mut tree) = (hashes.iter(), blake3::Hasher::new());
@@ -613,7 +613,7 @@ fn link_target(roots: &Roots, link: &Path) -> io::Result<Vec<u8>> {
 fn tree_file_hash(roots: &Roots, path: &Path, memos: &Path) -> io::Result<blake3::Hash> {
     let start = crate::now() as i64;
     let file = fs::metadata(path)?;
-    let before = format!("binary {}", identity_of(&file));
+    let before = format!("binary {}", metadata_identity(&file));
     if let Some(Ok(bytes)) = recalled(memos, &before).map(<[u8; 32]>::try_from) {
         return Ok(blake3::Hash::from_bytes(bytes));
     }
@@ -994,8 +994,8 @@ impl Unit {
     /// A `top` walk takes only the hidden entries of `root`. A `dir` walk takes only the entries of `root` itself, of
     /// which a directory counts by its name. No walk takes an entry of [`UNREAD`], an editor's backup or swap file, or
     /// a directory that [`Unit::other_root`] names. Fails with `changed-source` where a file changed less than
-    /// [`SETTLED`] before `started`, or after it. The hash is remembered in `memos` under the name and [`identity_of`]
-    /// of every entry, where each file is [`settled`] and keeps that identity during the hash.
+    /// [`SETTLED`] before `started`, or after it. The hash is remembered in `memos` under the name and
+    /// [`metadata_identity`] of every entry, where each file is [`settled`] and keeps that identity during the hash.
     fn package_hash(
         &self,
         root: &Path,
@@ -1054,7 +1054,7 @@ impl Unit {
         for (path, entry) in &files {
             let identity = match entry {
                 Walked::Directory => String::new(),
-                Walked::File(file) => identity_of(file),
+                Walked::File(file) => metadata_identity(file),
                 Walked::Special => String::from_utf8_lossy(SPECIAL).into_owned(),
             };
             for field in [relative(path, root), identity.as_bytes()] {
@@ -1096,8 +1096,8 @@ impl Unit {
                 {
                     return Err("changed-source");
                 }
-                unchanged &=
-                    settled(after, start) && file.map(identity_of) == Some(identity_of(after));
+                unchanged &= settled(after, start)
+                    && file.map(metadata_identity) == Some(metadata_identity(after));
             }
             for field in [relative(path, root), contents] {
                 hasher.update(&(field.len() as u64).to_le_bytes()).update(field);

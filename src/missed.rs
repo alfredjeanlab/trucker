@@ -145,7 +145,7 @@ fn fnv(text: &str) -> u32 {
 
 impl<'a> Miss<'a> {
     /// Describes the `parts` of a key of `unit`, whose reads selected the entry named `variant`.
-    pub fn of(unit: &Unit, parts: &'a Parts, variant: &str) -> Miss<'a> {
+    pub fn new(unit: &Unit, parts: &'a Parts, variant: &str) -> Miss<'a> {
         let family = format!("missed\n{}", parts.arguments.join("\n"));
         let unhashed = Vec::from_iter(parts.arguments.iter().map(|argument| unhashed(argument)));
         let unhashed = format!("outside\n{}", unhashed.join("\n"));

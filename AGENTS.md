@@ -4,7 +4,7 @@ README.md says what trucker is, how to use and configure trucker, and where truc
 
 Agents may never add anything to README.md.  README.md must only be authored by humans.
 
-    make check    # fmt, the strings, identifiers and docs of claude@5, clippy with warnings denied, and every test
+    make check    # fmt, lint, clippy, test
 
 `prosecop`, which `cargo install prosecop` or `brew install alfredjeanlab/tap/prosecop` installs, checks the messages in
 string literals, the words of identifiers and the prose of docs.
